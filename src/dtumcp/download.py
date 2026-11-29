@@ -323,7 +323,7 @@ def _fetch_course(ou: int, prefix: str, report, force: bool = False) -> tuple:
 # Which processing made a course's saved copy, kept in its record. Bump it
 # when a change alters what _process or _resave makes of the same files, so
 # dtumcp update reprocesses the courses an older version saved.
-PROCESSING = 1
+PROCESSING = 2  # 2: displayed formulas read from the page image (formulas.py)
 
 
 def _process(root, ou: int, name: str, modules, news, files: dict, fetch_linked, pool, say, stamp: dict) -> dict:

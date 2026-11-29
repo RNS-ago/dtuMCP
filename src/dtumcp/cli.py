@@ -368,6 +368,7 @@ def _usage(colour: bool = False) -> str:
         variable("DTU_COOKIE_FILE", f"Where the session is stored [{COOKIE_FILE}]"),
         variable("DTU_DOWNLOADS", f"Where saved courses and files are kept [{DOWNLOADS}]"),
         variable("DTU_BASE", f"Brightspace instance [{BASE}]"),
+        variable("DTU_FORMULA_OCR", "0: no reading displayed formulas from page images"),
         variable("DTU_FIREFOX_PROFILE", "Profile directory to read cookies from; skips the scan"),
         variable("DTU_MCP_PATH", "Serve over HTTP at this path instead of stdio."),
         "                       Needs DTU_ALLOWED_HOST. " + paint("31", "Exposes your session to"),

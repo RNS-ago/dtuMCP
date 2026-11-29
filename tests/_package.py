@@ -5,9 +5,10 @@ import tempfile
 
 # A data folder of the tests' own, so nothing a test saves lands in the real one.
 os.environ["DTU_DOWNLOADS"] = tempfile.mkdtemp(prefix="dtumcp-tests-")
+os.environ["DTU_FORMULA_OCR"] = "0"  # no model download: tests that read formulas stand one in
 
 MODULES = [importlib.import_module(f"dtumcp.{name}") for name in (
-    "tasks", "skills", "app", "text", "client", "pdfmath", "courses", "files", "index_page",
+    "tasks", "skills", "app", "text", "client", "formulas", "pdfmath", "courses", "files", "index_page",
     "search", "download", "video", "tools", "auth", "cli")]
 
 

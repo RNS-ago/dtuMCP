@@ -32,6 +32,7 @@ signs in with your own browser session cookies instead.
     - [reprocess](#reprocess)
     - [update](#update)
 - [Test](#test)
+- [License](#license)
 
 ## Install
 
@@ -337,6 +338,11 @@ What an agent can call. Each also runs from the [command line](#command-line).
   `<file>.pdf.math.json` beside the PDF, read by `get_file` in place of those
   pages. A page whose rebuild has fewer letters than `pdftotext`'s text, such
   as a scan whose hidden OCR layer `pdftohtml` skips, keeps `pdftotext`'s.
+  Math letters (`𝑥`, `𝜆`) are not counted: PowerPoint wraps each in an
+  `/ActualText` that `pdftotext` follows, doubled and often naming the wrong
+  letter (`𝑖𝑖` over a `𝑗`). PowerPoint's character map doubles them too
+  (`𝜋𝜋`), which dtumcp's own map for the font puts right, so every tool reads
+  `𝜋`.
   Word and PowerPoint draw the brackets that grow to fit a formula, as in
   `{0,1}^λ` or `H(m)`, as shapes rather than characters, so no text tool sees
   them; the pass knows `( ) [ ] { } |` by their outlines in the SVG and puts
@@ -345,8 +351,27 @@ What an agent can call. Each also runs from the [command line](#command-line).
   and long rules of one width are a table's lines rather than fraction bars.
   TeX's `√`, set half a line high, goes with what it covers, and its `\not`
   and `\mapsto` come out as `≠`, `∉` and `↦`.
-  Matrices, cases, aligned columns of equations and figures made of text keep
-  their layout only roughly: look at those pages.
+  Where no formula is read off the image (below), matrices, cases, aligned
+  columns of equations and figures made of text keep their layout only
+  roughly: look at those pages.
+- **Displayed formulas are read from the page's image.** On a rebuilt
+  page, [Pix2Text](https://github.com/breezedeus/Pix2Text)'s formula detector
+  (MFD 1.5) finds the formulas set apart from the text on the page drawn at
+  150 dpi, whatever made the PDF, and its recogniser (MFR 1.5) reads each as
+  LaTeX, on the CPU. A formula goes in the page as `$$…$$` in place of the
+  rebuilt lines it covers. It reads matrices, cases, roots and Word's drawn
+  brackets, which the rebuild loses: on 98 benchmark formulas it had the
+  symbols right on 97%, where the rebuild had 21%. A box that cuts the ink
+  of a script or numerator grows to take it in; LaTeX whose braces,
+  `\left`/`\right` or environments do not pair up, or that holds nothing
+  but spacing, gets one more try on a cleaned crop, then is left out and the
+  rebuild's text stands. Formulas within a line of text keep the rebuild's
+  notation. It takes about 0.4 s a page and 0.8 s a formula: a 100-page set
+  of lecture notes adds two to three minutes to its download. The models,
+  about 200 MB, download into the data folder's `models/` on the first
+  download that needs them, each file checked against its SHA-256; the
+  recogniser's decoder is an export of the same weights with a KV cache,
+  twice as fast. `DTU_FORMULA_OCR=0` turns this off.
 - **`get_pdf_pages`** draws pages with `pdftoppm` at 1568 pixels on the long
   side, the most a model takes in before scaling down. A page costs about 2k
   tokens against roughly 100 as text, so it takes at most 10 per call: read the
@@ -547,3 +572,12 @@ then needs a restart. `-fp` or `--force-plugin` installs it again anyway, as
 uv run pytest                          # every test, in tests/
 uv run pytest tests/test_search.py     # one module's
 ```
+
+## License
+
+dtumcp is free software under the [GNU Affero General Public License,
+version 3](LICENSE) or later: you may use, change and share it, and whoever
+shares a changed copy, or runs one for others over a network, must offer its
+source under the same terms. The formula detector it downloads is an
+Ultralytics YOLO11 model, which Ultralytics licenses under the AGPL-3.0; the
+recogniser (Pix2Text MFR 1.5) is MIT.

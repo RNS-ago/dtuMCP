@@ -6,7 +6,13 @@ version = "0.1.0"
 description = "MCP server for DTU Learn (D2L Brightspace) course material"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["mcp[cli]>=2", "httpx", "websockets>=12"]
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
+dependencies = [
+    "mcp[cli]>=2", "httpx", "websockets>=12",
+    # formula OCR (formulas.py): Pix2Text's recogniser on onnxruntime
+    "onnxruntime", "numpy", "pillow",
+]
 
 [project.scripts]
 dtumcp = "dtumcp.cli:main"

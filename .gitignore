@@ -17,3 +17,6 @@ downloads/
 # graphify knowledge graph, rebuilt locally by its git hooks
 graphify-out/
 .pytest_cache/
+
+# benchmarks (bench/formula_ocr): local only, with model caches and crops of course PDFs
+bench/

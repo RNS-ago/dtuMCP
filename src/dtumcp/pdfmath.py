@@ -12,6 +12,7 @@ from collections import Counter
 from html import unescape
 from pathlib import Path
 
+from .formulas import _reader
 from .text import PIECES, _pdf_text
 
 
@@ -79,11 +80,15 @@ def _marks(path: Path) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         svg = Path(tmp) / "pages.svg"
         _poppler("pdftocairo", "-svg", path, svg)
-        drawing, rules, width, delimiters = _drawing_pages(svg) if svg.exists() else (set(), [], 0.0, [])
+        drawing, rules, width, delimiters, figures = _drawing_pages(svg) if svg.exists() else (set(), [], 0.0, [], [])
     images = _picture_pages(_poppler("pdfimages", "-list", path, timeout=60), pages)
     words = _word_boxes(_poppler("pdftotext", "-enc", "UTF-8", "-bbox", path, "-")) if math else []
+    # Only TeX draws every formula as text: Word's and PowerPoint's, through Distiller,
+    # can come out as outlines, which _on_figure would take for a figure.
+    if not re.search(r"^(Producer|Creator):.*(TeX|xdvipdfmx)", _poppler("pdfinfo", path), re.M):
+        figures = []
     try:
-        _write_math_text(path, xml, math, rules, width, delimiters, words)
+        _write_math_text(path, xml, math, rules, width, delimiters, words, figures)
     except OSError:  # no rebuilt math beside the PDF; its marks still count
         pass
     try:
@@ -305,8 +310,12 @@ def _tex_maps(data: bytes) -> bytes:
     for num, (kind, *more) in ((n, tuple(k)) for n, k in kinds.items()):
         if more or num not in objects or (cmap := _pdf_stream(objects[num])) is None:
             continue  # shared by fonts of different kinds, or unreadable
-        entries = _cmap_entries(cmap)
+        entries = given = _cmap_entries(cmap)
         if kind in (id(OFFICE_NARY), id(OFFICE_GLYPHS)):  # by what the map says, not by code
+            # PowerPoint maps each letter past U+FFFF (𝜋, 𝐴, Cambria Math's italics) to it
+            # twice, so every text tool reads 𝜋𝜋: one is the letter
+            entries = {code: uni[0] if len(uni) == 2 and uni[0] == uni[1] and ord(uni[0]) > 0xFFFF else uni
+                       for code, uni in entries.items()}
             named = [code for code in entries if code in OFFICE_GLYPHS and code not in OFFICE_FIXED]
             if len(named) >= 3 and all(entries[code] == OFFICE_GLYPHS[code] for code in named):
                 # Cambria Math by its glyph order: what the map leaves out, and what it says wrong
@@ -317,7 +326,7 @@ def _tex_maps(data: bytes) -> bytes:
                 done = entries  # another Cambria, a text face: its σ is a σ
         else:
             done = _completed(entries, tables[kind])
-        if done != entries:
+        if done != given:
             space = re.search(rb"begincodespacerange\s*<([0-9A-Fa-f]+)>", cmap)
             maps[num] = _cmap(done, len(space.group(1)) // 2 if space else 1)
     # A CMEX font with no map gets one, as a new object its font now names.
@@ -540,7 +549,8 @@ DELIMITER_PIECES = set("⎛⎜⎝⎞⎟⎠⎡⎢⎣⎤⎥⎦⎧⎨⎩⎪⎫⎬�
 ACCENTS = (("¯", "̄"), ("˜", "̃"), ("ˆ", "̂"), ("˙", "̇"))
 MATH_TEXT = ".math.json"  # beside a PDF: its math pages' rebuilt text
 MATH_NOTATION = (" On pages with math, formulas are written out from their layout: x_{i} is a "
-                 "subscript, x^{2} a superscript, (a)/(b) a fraction, ∑_{i=1}^{n} a sum with its limits.")
+                 "subscript, x^{2} a superscript, (a)/(b) a fraction, ∑_{i=1}^{n} a sum with its limits. "
+                 "A displayed formula between $$ and $$ is LaTeX read from the page's image.")
 
 
 def _script(text: str, kind: str) -> str:
@@ -579,7 +589,8 @@ def _nest(runs: list) -> str:
     return re.sub(r"√\(([^\s()])\)", r"√\1", re.sub(r"\s+", " ", out).strip())
 
 
-def _rebuild_page(page, fonts: dict, rules: list, scale: float, delimiters: list = (), words: list = ()) -> str:
+def _rebuild_page(page, fonts: dict, rules: list, scale: float, delimiters: list = (), words: list = (),
+                  read=None) -> str:
     """A page of pdftohtml's XML as text with its formulas written out, where
     pdftotext puts each script, limit and fraction part on a line of its own:
     a subscript as x_{i}, a superscript as x^{2} (_nest), a fraction as
@@ -590,7 +601,9 @@ def _rebuild_page(page, fonts: dict, rules: list, scale: float, delimiters: list
     go back into the formula they are beside. pdftotext -bbox's words, in
     pixels as (left, top, right, bottom, text), place what falls inside one
     of pdftohtml's runs. Lines keep their place across the page, as
-    pdftotext -layout's do."""
+    pdftotext -layout's do. read, when given, gives the displayed formulas
+    found on the page's image (formulas._reader), told the sentences to
+    paint out of them (_sentences): see _read_formulas."""
     runs = []
     # A font that sets math letters anywhere on the page is a math font, its
     # digits and signs too, as Office's Cambria Math when named plain Cambria.
@@ -951,7 +964,56 @@ def _rebuild_page(page, fonts: dict, rules: list, scale: float, delimiters: list
         text = re.sub("̸\\s?(\\S)", lambda m: unicodedata.normalize("NFC", m.group(1) + "̸"), text)
         text = re.sub(r"√\(([^\s()])\)", r"√\1", text)  # one symbol needs no brackets: √W
         out.append(text.rstrip())
+    if read:
+        out = _read_formulas(lines, out, read(_sentences(lines, scale)), scale, column)
     return "\n".join(out)
+
+
+def _sentences(lines: list, scale: float) -> list:
+    """The boxes, in points, of the words of lines that are mostly text, for
+    formulas._reader to paint out of a formula's crop: on a slide the line
+    above a formula can sit right on it. Mostly text: more letters in text
+    fonts than math letters and math signs (= × ⎡). The math in such a line
+    stays, as a numerator Word sets level with the sentence above."""
+    def maths(r):
+        return bool(r.get("math") or r["big"] or r["piece"] or r.get("bracket") or r.get("fraction"))
+    boxes = []
+    for line in lines:
+        votes = [maths(r) if c.isalpha() else True for r in line["runs"] for c in r["text"]
+                 if c.isalpha() or unicodedata.category(c) == "Sm" or c in DELIMITER_PIECES]
+        if len(votes) >= 3 and 2 * sum(votes) < len(votes):
+            boxes += [tuple(v / scale for v in (r["left"], r["top"], r["right"], r["top"] + r["h"]))
+                      for r in line["runs"] if not maths(r)]
+    return boxes
+
+
+def _read_formulas(lines: list, out: list, found: list, scale: float, column: float) -> list:
+    """_rebuild_page's lines of text (out, one for each of its lines) with
+    each displayed formula found on the page's image (found: (box in points,
+    LaTeX), formulas._reader) as $$LaTeX$$ in place of the lines it covers:
+    those with most of their runs' width inside its box, a run inside when
+    its middle is (lines are in pdftohtml's pixels, scale per point). A
+    formula that covers no line, as one drawn rather than set in text, goes
+    in as a line of its own where its top falls."""
+    out = [(line["mid"], text) for line, text in zip(lines, out)]
+    boxes = [tuple(v * scale for v in box) for box, _ in found]
+
+    def share(line, box):  # how much of the line's runs' width lies inside the box
+        x0, y0, x1, y1 = box
+        return sum(r["w"] for r in line["runs"] if x0 <= (r["left"] + r["right"]) / 2 <= x1 and y0 <= r["mid"] <= y1) / (
+            sum(r["w"] for r in line["runs"]) or 1)
+    # each line to the formula that covers most of it, when that is more than half
+    owner = [max(range(len(boxes)), key=lambda k: share(line, boxes[k]), default=None) for line in lines]
+    owner = [k if k is not None and share(line, boxes[k]) > 0.5 else None for line, k in zip(lines, owner)]
+    for k, ((x0, y0, x1, y1), (_, latex)) in enumerate(zip(boxes, found)):
+        covered = [i for i, o in enumerate(owner) if o == k]
+        text = " " * round(x0 / column) + f"$${latex}$$"
+        if covered:
+            for i in covered:
+                out[i] = (out[i][0], text if i == covered[0] else None)
+        else:
+            out.append((y0, text))
+    return [text for _, text in sorted((item for item in out if item[1] is not None), key=lambda item: item[0])]
 
 
 WORD_BOX = re.compile(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">(.*?)</word>')
@@ -966,13 +1028,13 @@ def _word_boxes(bbox: str) -> list:
 
 
 def _write_math_text(path: Path, xml: str, math: set, rules: list, width: float, delimiters: list = (),
-                     words: list = ()) -> None:
+                     words: list = (), figures: list = ()) -> None:
     """Rebuild the math pages of a PDF (_rebuild_page) and keep them in a file
     beside it, for _numbered_pages. A page whose rebuild has fewer letters
     than pdftotext's text is left out: pdftohtml skips text it cannot place,
     such as a scan's hidden OCR layer. The file holds the PDF's size, so a
     PDF downloaded again without it is not read with stale pages. words are
-    _word_boxes's."""
+    _word_boxes's, figures _drawing_pages's figure boxes."""
     side = path.with_name(path.name + MATH_TEXT)
     pages = {}
     try:
@@ -985,8 +1047,10 @@ def _write_math_text(path: Path, xml: str, math: set, rules: list, width: float,
         for n, hidden in _hidden_text(xml):  # the rebuild leaves it out too
             if 0 < n <= len(plain):
                 plain[n - 1] = plain[n - 1].replace(hidden, "")
-        # ↦ stands for pdftotext's 7→ (_rebuild_page)
-        letters = lambda text: Counter(c for c in text.replace("↦", "7") if c.isalnum())
+        # ↦ stands for pdftotext's 7→ (_rebuild_page). Unicode's math letters (𝑥, 𝜆) are not
+        # counted: PowerPoint wraps each in an /ActualText that pdftotext takes and pdftohtml
+        # does not, doubled and often naming the wrong one (𝑖𝑖 over a 𝑗), so they never agree.
+        letters = lambda text: Counter(c for c in text.replace("↦", "7") if c.isalnum() and not 0x1D400 <= ord(c) <= 0x1D7FF)
         for page in root.findall("page"):
             n = int(page.get("number"))
             if n not in math or n > len(rules) or n > len(plain):
@@ -994,10 +1058,14 @@ def _write_math_text(path: Path, xml: str, math: set, rules: list, width: float,
             scale = int(page.get("width") or 0) / width
             points, boxes = words[n - 1] if n <= len(words) else (0.0, [])
             px = int(page.get("width") or 0) / points if points else 0
-            text = _rebuild_page(page, fonts, rules[n - 1], scale, delimiters[n - 1] if n <= len(delimiters) else (),
-                                 [(x0 * px, y0 * px, x1 * px, y1 * px, t) for x0, y0, x1, y1, t in boxes])
+            rebuild = lambda read=None: _rebuild_page(
+                page, fonts, rules[n - 1], scale, delimiters[n - 1] if n <= len(delimiters) else (),
+                [(x0 * px, y0 * px, x1 * px, y1 * px, t) for x0, y0, x1, y1, t in boxes], read)
+            text = rebuild()
+            # the letters are counted before the displayed formulas are read: \sigma has no σ
             if text and sum((letters(plain[n - 1]) - letters(text)).values()) < 2:
-                pages[str(n)] = text
+                read = _reader(path, n, figures[n - 1] if n <= len(figures) else ())
+                pages[str(n)] = rebuild(read) if read else text
     if pages:
         side.write_text(json.dumps({"size": path.stat().st_size, "pages": pages}, ensure_ascii=False), encoding="utf-8")
     else:
@@ -1178,14 +1246,16 @@ def _delimiter(points: list, curved: bool) -> str | None:
     return kind[lean < 0]
 
 
-def _drawing_pages(svg: Path) -> tuple[set[int], list, float, list]:
+def _drawing_pages(svg: Path) -> tuple[set[int], list, float, list, list]:
     """The pages of pdftocairo's SVG with a vector figure: their figure paths,
     less any shape that sits on more than half the pages wherever it is (the
     slide template's), spanning 20 points or more. A figure of level and
     upright lines alone, such as a grid or a number line, is not found. Also,
     for _rebuild_page, each page's thin level rules but a box's (_boxed), the
-    page width and each page's drawn brackets (_delimiter) as (char, left,
-    top, right, bottom), in points. Read as a stream: the SVG of a long deck is as big as the PDF."""
+    page width, each page's drawn brackets (_delimiter) as (char, left,
+    top, right, bottom), in points, and each page's figure paths' boxes, for
+    formulas._reader to know a figure from a formula. Read as a stream: the
+    SVG of a long deck is as big as the PDF."""
     pages, rules, delimiters, uprights, hidden, width = [], [], [], [], 0, 0.0
     try:
         for event, el in ET.iterparse(svg, events=("start", "end")):
@@ -1212,16 +1282,17 @@ def _drawing_pages(svg: Path) -> tuple[set[int], list, float, list]:
             if event == "end":
                 el.clear()
     except ET.ParseError:
-        return set(), [], 0.0, []
+        return set(), [], 0.0, [], []
     rules = [[r for r in page if not _boxed(r, sides)] for page, sides in zip(rules, uprights)]
     on = Counter(key for shapes in pages for key in {k for k, _ in shapes})
-    found = set()
+    found, figures = set(), []
     for n, shapes in enumerate(pages, 1):
         own = [box for key, box in shapes if len(pages) <= 2 or on[key] <= len(pages) / 2]
+        figures.append(own)
         if own and max(max(b[2] for b in own) - min(b[0] for b in own),
                        max(b[3] for b in own) - min(b[1] for b in own)) >= 20:
             found.add(n)
-    return found, rules, width, delimiters
+    return found, rules, width, delimiters, figures
 
 
 def _picture_pages(listing: str, pages: int) -> set[int]:

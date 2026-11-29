@@ -189,6 +189,15 @@ def test_tex_maps_and_save():
     entries = mod._cmap_entries(mod._pdf_stream(mod._pdf_objects(patched)[3]))
     assert (entries[3036], entries[2869], entries[963], entries[592], entries[0x745]) == ("𝑖", "1", "∑", "σ", "𝑖"), entries
     assert mod._tex_maps(patched) is patched
+    # PowerPoint maps each letter past U+FFFF to it twice (𝑎𝑎): one is the
+    # letter, and the map then agrees with OFFICE_GLYPHS; a ligature's ff stays.
+    doubled = (b"1 begincodespacerange <0000> <FFFF> endcodespacerange 4 beginbfchar <073D> <D835DC4ED835DC4E> "
+               b"<073E> <D835DC4FD835DC4F> <0745> <D835DC56D835DC56> <0050> <00660066> endbfchar")
+    twice = pdf((1, b"<< /Type /Catalog >>"),
+                (2, b"<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+CambriaMath /Encoding /Identity-H /ToUnicode 3 0 R >>"),
+                (3, b"<< /Length %d >>\nstream\n%s\nendstream" % (len(doubled), doubled)))
+    entries = mod._cmap_entries(mod._pdf_stream(mod._pdf_objects(mod._tex_maps(twice))[3]))
+    assert (entries[0x73D], entries[0x745], entries[0x50], entries[3036]) == ("𝑎", "𝑖", "ff", "𝑖"), entries
     # A text face named Cambria, whose glyphs are numbered otherwise, is left
     # as it is, its σ included.
     text_face = cambria.replace(b"<073E> <D835DC4F>", b"<073E> <0416>")
@@ -587,6 +596,9 @@ def test_drawn_brackets_and_svg_figures():
         assert mod._drawing_pages(drawn)[0] == {2, 3}, mod._drawing_pages(drawn)
         assert mod._drawing_pages(drawn)[2] == 454.0
         assert mod._drawing_pages(drawn)[3] == [[], [], [], [("(", 302, 150, 312, 190), (")", 330, 150, 340, 190)]]
+        # each page's own figure paths' boxes, the template's left out
+        assert mod._drawing_pages(drawn)[4] == [[], [(96.0, 100.0, 104.0, 108.0), (100.0, 100.0, 220.0, 150.0)],
+                                                [(100.0, 170.0, 140.0, 200.0)], []], mod._drawing_pages(drawn)[4]
         # A boxed answer's top and bottom, met by an upright line at both
         # ends, are no fraction bars; a bar on its own, or one upright at a
         # single end, stays a rule.
@@ -598,4 +610,4 @@ def test_drawn_brackets_and_svg_figures():
                          f'{line.format(200, 160, 200, 176)}</svg>', encoding="utf-8")
         assert mod._drawing_pages(drawn)[1] == [[(100, 140, 168, 0), (200, 240, 168, 0)]], mod._drawing_pages(drawn)[1]
         drawn.write_text("<svg", encoding="utf-8")
-        assert mod._drawing_pages(drawn) == (set(), [], 0.0, [])
+        assert mod._drawing_pages(drawn) == (set(), [], 0.0, [], [])
