@@ -108,7 +108,7 @@ def test_reprocess_flags():
                               capture_output=True, text=True, timeout=60)
         assert done.stdout.strip() == says, (argv, done)
     assert "reprocess <course> [-f|--force]" in mod._usage()
-    assert "update <branch> [-fr|--force-reprocess] [-fp|--force-plugin]" in mod._usage()
+    assert "update <branch> [-fr|--force-reprocess] [-fd|--force-download] [-fp|--force-plugin]" in mod._usage()
     assert "install_learnharness <plugins> [-f|--force]" in mod._usage()
     # -fr is --force-reprocess, for update.
     script = script.replace("cli.COMMANDS['reprocess'] = lambda course=0, force=False: f'{course} {force}'",
@@ -223,6 +223,18 @@ def test_update(monkeypatch, tmp_path):
     git(upstream, "switch", "-q", "-")
     cli.update("dev", force_reprocess=True)
     assert ran == [["dtumcp", "reprocess", "--force"]], ran
+    # -fd downloads every saved course again in place of reprocessing, going on past one that fails.
+    monkeypatch.setattr(cli, "_copies", lambda: [tmp_path / "02231 x" / "_course-326352.json", tmp_path / "41733 y" / "_course-326227.json"])
+    ran.clear()
+    monkeypatch.setattr(subprocess, "run", lambda cmd, *a, **kw: real(cmd, *a, **kw) if cmd[0] == "git"
+                        else ran.append(cmd) or subprocess.CompletedProcess(cmd, "326227" in cmd[-1]))
+    with pytest.raises(RuntimeError, match="326227") as e:
+        cli.update(force_download=True)
+    assert "326352" not in str(e.value)
+    assert ran == [["dtumcp", "download_course", "--args", f'{{"org_unit_id": {ou}, "force": true}}']
+                   for ou in (326227, 326352)], ran
+    monkeypatch.setattr(subprocess, "run", lambda cmd, *a, **kw: real(cmd, *a, **kw) if cmd[0] == "git"
+                        else ran.append(cmd) or subprocess.CompletedProcess(cmd, 0))
     assert (clone / "dev.py").exists()
     with pytest.raises(RuntimeError, match="branch nope"):
         cli.update("nope")
@@ -305,7 +317,7 @@ def test_completions(tmp_path):
     cases = [  # (words typed, the one being completed, what is offered)
         (["dtumcp", "download_c"], {"download_course"}),
         (["dtumcp", "reprocess", "-"], {"-f", "--force", "--args"}),
-        (["dtumcp", "update", "-f"], {"-fr", "-fp"}),
+        (["dtumcp", "update", "-f"], {"-fr", "-fd", "-fp"}),
         (["dtumcp", "course_contents", ""], {"02231"}),
         (["dtumcp", "--json", "list_c"], {"list_courses"}),
         (["dtumcp", "completions", "z"], {"zsh"}),

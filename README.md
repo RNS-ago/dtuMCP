@@ -510,7 +510,7 @@ These are not MCP tools, so an agent cannot run them.
 | Command | What it does |
 | --- | --- |
 | `login` | Signs in through a browser and saves the session cookies ([Sign in](#4-sign-in)) |
-| `update [branch] [-fr\|--force-reprocess] [-fp\|--force-plugin]` | Gets the newest dtumcp on the current branch, or on `branch`, then reprocesses the courses an older version saved |
+| `update [branch] [-fr\|--force-reprocess] [-fd\|--force-download] [-fp\|--force-plugin]` | Gets the newest dtumcp on the current branch, or on `branch`, then reprocesses the courses an older version saved |
 | `reprocess [course] [-f\|--force]` | Works saved courses out again with the installed version, without downloading them |
 | `rotate <path> <degrees> [pages]` | Turns a saved PDF's pages clockwise, for one scanned or saved turned, and reads it again |
 | `download_video <course> <topic>` | Saves a video topic into its course's offline copy, next to its unit's files |
@@ -590,7 +590,11 @@ pulls the branch it has checked out, and a GitHub install keeps the branch it
 was installed from (the default, `main`, if none). `dtumcp update <branch>`
 switches to that branch first, and later updates stay on it until
 `dtumcp update main`. `-fr` or `--force-reprocess` reprocesses every saved
-course, as `reprocess --force`. A LearnHarness plugin in the default plugins
+course, as `reprocess --force`. `-fd` or `--force-download` instead downloads
+every saved course again, as `download_course --force`, after it asks: for a
+fix to what a download saves, such as a file's name, which reprocessing cannot
+reach (a copy saved before 3 December 2026 still has files named
+`Lecture01.pdf.pdf`). A course that fails keeps its old copy. A LearnHarness plugin in the default plugins
 directory is installed again too, if the new version changed it; LearnHarness
 then needs a restart. `-fp` or `--force-plugin` installs it again anyway, as
 `install_learnharness --force`. Restart your other MCP clients afterwards.

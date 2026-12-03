@@ -151,7 +151,8 @@ def _powershell(command: list) -> str:
     return "& " + " ".join("'" + part.replace("'", "''") + "'" for part in command)
 
 
-def update(branch: str = "", force_reprocess: bool = False, force_plugin: bool = False) -> str:
+def update(branch: str = "", force_reprocess: bool = False, force_download: bool = False,
+           force_plugin: bool = False) -> str:
     """Update dtumcp on its current branch, or on <branch>, then reprocess stale courses.
 
     A clone, installed with uv tool install -e or run with uv run, is
@@ -161,12 +162,18 @@ def update(branch: str = "", force_reprocess: bool = False, force_plugin: bool =
     branch and a GitHub install on what it was installed from. Then
     reprocess runs with the new version, for the courses an older
     version's processing made; force_reprocess (-fr, --force-reprocess)
-    reprocesses every saved course, as reprocess --force. Completion
+    reprocesses every saved course, as reprocess --force. force_download
+    (-fd, --force-download) instead downloads every saved course again, as
+    download_course --force, for a fix to what a download saves, such as
+    a file's name, which reprocessing cannot reach; it asks first at a
+    terminal, and a course that fails keeps its old copy. Completion
     scripts saved by install_completions are written again. A LearnHarness
     plugin in the default directory is installed again if the new version
     changed it; force_plugin (-fp, --force-plugin) installs it again
     anyway, as install_learnharness --force. Command line only.
     """
+    if force_download and sys.stdin.isatty():
+        _confirm_force("update", [])  # once here, before anything changes
     info = json.loads(distribution("dtumcp").read_text("direct_url.json") or "{}")
     url = info.get("url", "")
     tool = RUN == "dtumcp"  # uv tool install put it on PATH, rather than uv run in a clone
@@ -196,6 +203,10 @@ def update(branch: str = "", force_reprocess: bool = False, force_plugin: bool =
     # Each in a process of its own, with the new code. uv run, in the clone,
     # brings its dependencies itself.
     after = [[*RUN.split(), "reprocess", *(["--force"] if force_reprocess else [])]]
+    if force_download:
+        # By --args, which asks nothing: update asked once for them all.
+        after = [[*RUN.split(), "download_course", "--args", json.dumps({"org_unit_id": ou, "force": True})]
+                 for ou in sorted({int(r.stem.removeprefix("_course-")) for r in _copies()})]
     if (moved or force_plugin) and _plugin_dest().exists():
         # Only a plugin installed already, and only in the default directory.
         after.append([*RUN.split(), "install_learnharness", *(["--force"] if force_plugin else [])])
@@ -221,9 +232,10 @@ def update(branch: str = "", force_reprocess: bool = False, force_plugin: bool =
             raise RuntimeError("uv tool install failed; its message is above.")
         # The new version in a process of its own: this one has the old code
         # loaded, and after an install the files it would import next are gone.
-        for command in after:
-            if subprocess.run(command, cwd=clone).returncode:
-                raise RuntimeError(f"dtumcp is updated, but {' '.join(command)} failed; run it again.")
+        # Every one run, so one course that cannot download leaves the rest to.
+        failed = [shlex.join(command) for command in after if subprocess.run(command, cwd=clone).returncode]
+        if failed:
+            raise RuntimeError(f"dtumcp is updated, but these failed; run them again:\n" + "\n".join(failed))
     except FileNotFoundError as e:  # no uv, or no dtumcp on PATH
         raise RuntimeError(f"Could not run {e.filename}: {e.strerror}")
     return f"dtumcp is up to date. {restart}" if moved else "dtumcp was up to date already; nothing changed."
@@ -367,7 +379,7 @@ def _flag(param: str) -> str:
     return "--" + param.replace("_", "-")
 
 
-SHORT = {"force": "-f", "force_reprocess": "-fr", "force_plugin": "-fp"}  # the yes/no arguments with a short flag too
+SHORT = {"force": "-f", "force_reprocess": "-fr", "force_download": "-fd", "force_plugin": "-fp"}  # the yes/no arguments with a short flag too
 
 COMMANDS = {
     f.__name__: f
@@ -481,8 +493,9 @@ def _confirm_force(name: str, args: list) -> None:
     copy = _copy(int(args[0])) if name == "download_course" and args and str(args[0]).isdigit() else None
     what = (f"the saved copy in\n  {copy['root']}\n" if copy
             else "the saved copy of every course in that term\n" if name == "download_term"
+            else "the saved copy of every saved course\n" if name == "update"
             else "the course's saved copy ")
-    print(f"--force replaces {what}with a fresh download. Files the course no longer has,\n"
+    print(f"{'--force-download' if name == 'update' else '--force'} replaces {what}with a fresh download. Files the course no longer has,\n"
           "and videos saved with download_video, are deleted.", file=sys.stderr)
     print("Continue? [y/N] ", end="", file=sys.stderr, flush=True)
     try:
