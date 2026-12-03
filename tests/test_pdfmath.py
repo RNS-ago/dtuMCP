@@ -643,3 +643,40 @@ def test_drawn_brackets_and_svg_figures():
         assert mod._drawing_pages(drawn)[1] == [[(100, 140, 168, 0), (200, 240, 168, 0)]], mod._drawing_pages(drawn)[1]
         drawn.write_text("<svg", encoding="utf-8")
         assert mod._drawing_pages(drawn) == (set(), [], 0.0, [], [])
+
+
+def _two_pages() -> bytes:
+    """A PDF of two pages whose tree turns them 90°, the second its own 180°."""
+    bodies = [b"<< /Type /Catalog /Pages 2 0 R >>",
+              b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /Rotate 90 /MediaBox [0 0 200 100] >>",
+              b"<< /Type /Page /Parent 2 0 R >>",
+              b"<< /Type /Page /Parent 2 0 R /Rotate 180 >>"]
+    data, places = bytearray(b"%PDF-1.4\n"), []
+    for num, body in enumerate(bodies, 1):
+        places.append(len(data))
+        data += b"%d 0 obj\n%s\nendobj\n" % (num, body)
+    xref = len(data)
+    data += b"xref\n0 %d\n0000000000 65535 f \n" % (len(bodies) + 1)
+    data += b"".join(b"%010d 00000 n \n" % at for at in places)
+    data += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(bodies) + 1, xref)
+    return bytes(data)
+
+
+def test_rotated(tmp_path):
+    # Pages turned clockwise on what they inherit or have, as an update after the file;
+    # turned again from the file as it was, never on top of an earlier turn
+    rot = lambda data: [line.split()[-1] for line in mod._poppler(
+        "pdfinfo", "-f", "1", "-l", "2", (tmp_path / "x.pdf").write_bytes(data) and tmp_path / "x.pdf").splitlines()
+        if " rot:" in line]
+    plain = _two_pages()
+    assert rot(plain) == ["90", "180"]
+    turned = mod._rotated(plain, {1: 90, 2: -90})
+    assert turned.startswith(plain) and rot(turned) == ["180", "90"]
+    assert rot(mod._rotated(turned, {2: 180})) == ["90", "0"]
+    assert mod._rotated(turned, {}) == plain and mod._original(turned) == plain
+    try:
+        mod._rotated(plain, {3: 90})
+        raise AssertionError("a page it does not have")
+    except ValueError as e:
+        assert "it has 2 pages, not page 3" in str(e)
+    assert mod._rotated(plain.replace(b"/Root 1 0 R", b"/Root 1 0 R /Encrypt 9 0 R"), {1: 90}).endswith(b"%%EOF\n")

@@ -474,10 +474,75 @@ OWN_UPDATE = b"\n%dtumcp font maps\n"  # a comment that starts _tex_maps's updat
 
 
 def _original(data: bytes) -> bytes:
-    """A saved PDF as DTU Learn sent it: its bytes up to _tex_maps's update.
-    One saved before updates were marked comes back as it is."""
-    at = data.find(OWN_UPDATE)
-    return data[:at] if at >= 0 else data
+    """A saved PDF as DTU Learn sent it: its bytes up to dtumcp's first
+    update, _tex_maps's or _rotated's. One saved before updates were marked
+    comes back as it is."""
+    at = min((at for mark in (OWN_UPDATE, ROTATION) if (at := data.find(mark)) >= 0), default=len(data))
+    return data[:at]
+
+
+ROTATION = b"\n%dtumcp rotation\n"  # a comment that starts _rotated's update
+
+
+def _rotated(data: bytes, turns: dict) -> bytes:
+    """A PDF with pages turned clockwise, turns being {page number: degrees,
+    a multiple of 90}, as an incremental update after ROTATION that sets
+    each page's /Rotate: the pages as drawn, poppler's text and every
+    viewer follow it. An earlier _rotated update is cut off first, so the
+    turns are from the PDF as it was without one, and none leaves it so.
+    The PDF unchanged when it is encrypted or signed, or its pages cannot
+    be found this way. Raises ValueError for a page it does not have."""
+    at = data.find(ROTATION)
+    data = data[:at] if at >= 0 else data
+    turns = {n: t % 360 for n, t in turns.items() if t % 360}
+    try:
+        at = int(re.findall(rb"startxref\s+(\d+)", data[-2048:])[-1])
+    except IndexError:
+        return data
+    end = data.find(b"stream", at) if data[at:at + 4] != b"xref" else data.find(b">>", data.find(b"trailer", at))
+    trailer = data[at:end + 2]
+    if not turns or b"/Encrypt" in trailer or b"/ByteRange" in data or not (size := re.search(rb"/Size\s+(\d+)", trailer)) \
+            or not (root := re.search(rb"/Root\s+(\d+)\s+\d+\s+R", trailer)):
+        return data
+    objects = _pdf_objects(data)
+    catalog = re.search(rb"/Pages\s+(\d+)\s+\d+\s+R", objects.get(int(root.group(1)), b""))
+    pages = _page_list(objects, int(catalog.group(1)), 0, set()) if catalog else []
+    if not pages:
+        return data
+    if late := [n for n in turns if not 1 <= n <= len(pages)]:
+        raise ValueError(f"it has {len(pages)} pages, not page {late[0]}")
+    update, places = bytearray(ROTATION), {}
+    for n, turn in sorted(turns.items()):
+        num, inherited = pages[n - 1]
+        body = objects[num].strip()
+        own = re.search(rb"/Rotate\s+(-?\d+)", body)
+        rotate = ((int(own.group(1)) if own else inherited) + turn) % 360
+        body = body[:own.start()] + b"/Rotate %d" % rotate + body[own.end():] if own \
+            else body.replace(b"<<", b"<< /Rotate %d " % rotate, 1)
+        places[num] = len(data) + len(update)
+        update += b"%d 0 obj\n%s\nendobj\n" % (num, body)
+    xref = len(data) + len(update)
+    update += b"xref\n0 1\n0000000000 65535 f \n"
+    update += b"".join(b"%d 1\n%010d 00000 n \n" % (num, place) for num, place in sorted(places.items()))
+    keep = b" ".join(m.group(0) for key in (rb"/Root\s+\d+\s+\d+\s+R", rb"/Info\s+\d+\s+\d+\s+R", rb"/ID\s*\[[^\]]*\]")
+                     if (m := re.search(key, trailer)))
+    update += b"trailer\n<< /Size %s %s /Prev %d >>\nstartxref\n%d\n%%%%EOF\n" % (size.group(1), keep, at, xref)
+    return data + bytes(update)
+
+
+def _page_list(objects: dict, num: int, rotate: int, seen: set) -> list:
+    """The pages under a page tree node, in order, as (object number, the
+    /Rotate it inherits from the nodes above it)."""
+    body = objects.get(num, b"")
+    if num in seen or not body:  # a loop, or a node it does not have
+        return []
+    seen.add(num)
+    if own := re.search(rb"/Rotate\s+(-?\d+)", body):
+        rotate = int(own.group(1))
+    if not (kids := re.search(rb"/Kids\s*\[([^\]]*)\]", body)):
+        return [(num, rotate)] if re.search(rb"/Type\s*/Page(?![s\w])", body) else []
+    return [page for kid in re.findall(rb"(\d+)\s+\d+\s+R", kids.group(1))
+            for page in _page_list(objects, int(kid), rotate, seen)]
 
 
 def _save(dest: Path, content: bytes) -> None:

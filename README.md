@@ -30,6 +30,7 @@ signs in with your own browser session cookies instead.
   - [Command-line only](#command-line-only)
     - [Shell completion](#shell-completion)
     - [reprocess](#reprocess)
+    - [rotate](#rotate)
     - [update](#update)
 - [Test](#test)
 - [License](#license)
@@ -511,6 +512,7 @@ These are not MCP tools, so an agent cannot run them.
 | `login` | Signs in through a browser and saves the session cookies ([Sign in](#4-sign-in)) |
 | `update [branch] [-fr\|--force-reprocess] [-fp\|--force-plugin]` | Gets the newest dtumcp on the current branch, or on `branch`, then reprocesses the courses an older version saved |
 | `reprocess [course] [-f\|--force]` | Works saved courses out again with the installed version, without downloading them |
+| `rotate <path> <degrees> [pages]` | Turns a saved PDF's pages clockwise, for one scanned or saved turned, and reads it again |
 | `download_video <course> <topic>` | Saves a video topic into its course's offline copy, next to its unit's files |
 | `install_learnharness [plugins] [-f\|--force]` | Installs the LearnHarness plugin, or updates it if it changed; `update` does that too for one in the default directory |
 | `install_completions [shell]` | Sets up tab completion for `zsh`, `bash` or `powershell` ([Shell completion](#shell-completion)) |
@@ -560,6 +562,23 @@ It starts each PDF from the bytes DTU Learn sent, which the saved file keeps
 ahead of dtumcp's own additions, so nothing an older version added is kept;
 for a course saved before dtumcp marked its additions, download it once more
 to get there.
+
+#### rotate
+
+`dtumcp rotate <path> <degrees> [pages]` turns a saved PDF's pages
+clockwise by a multiple of 90 degrees (`-90` turns back), every page or
+those listed, as `1,3-5`: for a scan made sideways or upside down, which
+reads as junk otherwise. The path is where `get_file` says the PDF is
+saved. The file itself is turned, as an update after its last byte that
+every viewer follows, and read again: its text, scanned pages and
+formulas, while the rest of the course keeps what it had. The turns are
+kept in `_rotations.json` beside the course folders and made again after
+each download, which saves DTU Learn's copy anew; a page turned back to
+where it was is no longer turned.
+
+```sh
+dtumcp rotate "~/.local/share/dtumcp/courses/41733 …/Hattel - Ch 2.pdf" 90 7
+```
 
 #### update
 

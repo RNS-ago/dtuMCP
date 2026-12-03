@@ -22,8 +22,8 @@ from mcp.server.mcpserver import Context
 
 from .app import DOWNLOADS, LE, RUN
 from .client import _client, _get
-from .courses import _copy
-from .pdfmath import _math_count, _math_text, _original, _page_marks, _save, _tex_maps
+from .courses import _copy, _stored_marks
+from .pdfmath import _math_count, _math_text, _original, _page_marks, _rotated, _save, _tex_maps
 from .files import (
     REFERENCE, _course_name, _d2l_file, _dedupe_linked, _file_topics, _relink, _safe,
     _save_attachment, _save_linked, _save_topic, _stem,
@@ -368,18 +368,55 @@ def _with_scans(pages: list, path: Path, marks: dict | None) -> list:
     return pages
 
 
-def _process(root, ou: int, name: str, modules, news, files: dict, fetch_linked, pool, say, stamp: dict) -> dict:
+def _rotations() -> dict:
+    """The turns rotate made, {org unit id: {saved path in the course's folder:
+    {page: degrees clockwise}}}, all as text: kept beside the course folders,
+    as a download saves DTU Learn's copy anew and --force replaces the folder."""
+    try:
+        return json.loads((DOWNLOADS / "_rotations.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _turn_saved(root: Path, ou: int, paths) -> None:
+    """Turn these saved PDFs' pages as rotate recorded (_rotated), made from
+    the file as it is without an earlier turn: so again after a download."""
+    turns = _rotations().get(str(ou), {})
+    for path in paths:
+        if (pages := turns.get(path.relative_to(root).as_posix())) is None:
+            continue
+        data = path.read_bytes()
+        try:
+            turned = _rotated(data, {int(n): t for n, t in pages.items()})
+        except ValueError:  # DTU Learn's copy now has fewer pages than were turned: left as sent
+            continue
+        if turned != data:
+            part = path.with_name(path.name + ".turning")
+            part.write_bytes(turned)
+            part.replace(path)
+
+
+def _process(root, ou: int, name: str, modules, news, files: dict, fetch_linked, pool, say, stamp: dict,
+             fresh=None) -> dict:
     """What a download does with a course's saved files, and a reprocess does
     again: their search text, the marks and rebuilt math of the PDFs, the
     index page, the files the pages link to (fetch_linked(pages) gives them,
     {url: path}), _search.js, and the record the reading tools answer from,
     with stamp's keys ({"saved": ...}) in it. files is {topic id or (news
-    id, file id): path}. Returns the linked files, deduplicated."""
+    id, file id): path}. fresh, a set of resolved paths, limits the PDFs
+    whose marks are worked out again to those (rotate's): the rest keep the
+    record's. Returns the linked files, deduplicated."""
+
+    def marks_of(paths, phase):
+        again = [p for p in paths if fresh is None or p.resolve() in fresh or _stored_marks(p) is None]
+        done = dict(zip(again, _marks_each(pool, again, phase, say)))
+        return [done[p] if p in done else _stored_marks(p) for p in paths]
+    _turn_saved(root, ou, [p for p in files.values() if p.suffix.lower() == ".pdf"])
     keys = list(files)
     found = _each(pool, _search_pages, files.values(), "search text", say)
     texts = dict(zip(keys, found))
     pdfs = [(key, p) for key, p in files.items() if p.suffix.lower() == ".pdf"]
-    marks = dict(zip((key for key, _ in pdfs), _marks_each(pool, [p for _, p in pdfs], "math pages", say)))
+    marks = dict(zip((key for key, _ in pdfs), marks_of([p for _, p in pdfs], "math pages")))
     for key, found in marks.items():  # hidden text is left out of search too (_hidden_text)
         texts[key] = _with_scans(texts.get(key) or [], files[key], found)
         _without_hidden(texts.get(key), found.get("hidden", ()))
@@ -402,7 +439,8 @@ def _process(root, ou: int, name: str, modules, news, files: dict, fetch_linked,
     # Linked PDFs get their marks now too, as topic PDFs do, so file_text
     # does not work them out again on every open (_stored_marks).
     own_pdfs = [d for d in own if d.suffix.lower() == ".pdf"]
-    linked_marks = dict(zip(own_pdfs, _marks_each(pool, own_pdfs, "math pages of linked files", say)))
+    _turn_saved(root, ou, own_pdfs)
+    linked_marks = dict(zip(own_pdfs, marks_of(own_pdfs, "math pages of linked files")))
 
     def linked_text(dest):  # with its hidden text left out, as a topic's is
         found = _with_scans(_search_pages(dest), dest, linked_marks.get(dest))
@@ -497,13 +535,14 @@ def _resave(path) -> None:
         _save(path, original)
 
 
-def _reprocess(ou: int, prefix: str = "", report=lambda text: None) -> tuple:
+def _reprocess(ou: int, prefix: str = "", report=lambda text: None, fresh=None) -> tuple:
     """Work a saved course's files out again with the current code, as a
     download would, without asking DTU Learn: the PDFs' font maps (_resave),
     their marks and rebuilt math, the search text, the index page and the
     record. For when the processing has improved and the course has not
     changed; new or changed files on DTU Learn still need download_course.
-    Returns a row for _summary, as _download does."""
+    fresh, as _process's, reads only those PDFs again (rotate's), their
+    font maps left as they are. Returns a row for _summary, as _download does."""
     with _course_locks.setdefault(ou, threading.Lock()):
         copy = _copy(ou)
         if copy is None:
@@ -515,9 +554,11 @@ def _reprocess(ou: int, prefix: str = "", report=lambda text: None) -> tuple:
         linked = {url: root / rel for url, rel in (copy.get("linked") or {}).items() if (root / rel).exists()}
         with ThreadPoolExecutor(max_workers=8) as pool:
             pdfs = list(dict.fromkeys(p for p in [*files.values(), *linked.values()] if p.suffix.lower() == ".pdf"))
-            _each(pool, _resave, pdfs, "font maps", say)
+            if fresh is None:
+                _each(pool, _resave, pdfs, "font maps", say)
             stamp = {"saved": copy.get("saved"), "processed": f"{datetime.now():%Y-%m-%d %H:%M}"}
-            linked = _process(root, ou, name, copy["modules"], copy["news"], files, lambda pages: linked, pool, say, stamp)
+            linked = _process(root, ou, name, copy["modules"], copy["news"], files, lambda pages: linked, pool, say, stamp,
+                              fresh)
         _finish(name, prefix, say)
         missing = len(copy["files"]) - len(files)
         problems = [(f"{missing} saved files are missing from the folder; download_course fetches them again", [])] \

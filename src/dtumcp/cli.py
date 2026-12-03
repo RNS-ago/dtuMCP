@@ -3,6 +3,7 @@
 import inspect
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -21,7 +22,8 @@ from .auth import login
 from .completion import SHELLS, script
 from .courses import _copies, _copy, _stored_marks
 from .files import _blocks, _saved_text
-from .download import PROCESSING, _reprocess, _status, _summary
+from .download import PROCESSING, _reprocess, _rotations, _status, _summary
+from .pdfmath import _poppler, _rotated
 from .search import _kind_list, _search, _search_answer
 from .tools import (
     calendar, course_contents, course_tab, download_course, download_term, download_video,
@@ -64,6 +66,79 @@ def reprocess(course: int | str = 0, force: bool = False) -> str:
         rows.append(_reprocess(ou, f"[{i}/{len(units)}] " if len(units) > 1 else ""))
     _status(keep=True)  # a blank line between the ✓ lines and the table
     return _summary(rows)
+
+
+def rotate(path: str, degrees: int, pages: str = "") -> str:
+    """Turn a saved PDF's pages clockwise by degrees, for one scanned or saved turned.
+
+    path is the saved file, as get_file names it; degrees a multiple of
+    90 (-90 turns back); pages a list such as 1,3-5, left out every page.
+    The file is turned for every viewer, and read again: its text, scans
+    and formulas. The turn is kept apart from the course folder and made
+    again after each download, which saves DTU Learn's copy anew; a turn
+    back to where it was undoes it. Command line only.
+    """
+    file = Path(path).expanduser().resolve()
+    root = next((p for p in file.parents if any(p.glob("_course-*.json"))), None)
+    if file.suffix.lower() != ".pdf" or not file.is_file() or root is None:
+        raise RuntimeError(f"{path} is not a PDF of a saved course: get_file says where each is saved.")
+    if degrees % 90:
+        raise RuntimeError(f"Pages turn by a multiple of 90 degrees, not {degrees}: 90 clockwise, -90 back, 180 upside down.")
+    count = re.search(r"^Pages:\s+(\d+)", _poppler("pdfinfo", file), re.M)
+    chosen = _page_numbers(pages, int(count.group(1)) if count else 0)
+    ou = int(sorted(root.glob("_course-*.json"))[-1].stem.removeprefix("_course-"))
+    store = _rotations()
+    turns = store.setdefault(str(ou), {}).setdefault(file.relative_to(root).as_posix(), {})
+    for n in chosen:
+        turns[str(n)] = (turns.get(str(n), 0) + degrees) % 360
+    turns = {n: t for n, t in turns.items() if t}
+    data = file.read_bytes()
+    turned = _rotated(data, {int(n): t for n, t in turns.items()})
+    if turns and turned == _rotated(data, {}):
+        raise RuntimeError(f"{file.name} cannot be turned: it is encrypted or signed, or its pages could not be found.")
+    # turned here, as a turn undone leaves nothing for _process's _turn_saved to make again
+    file.with_name(file.name + ".turning").write_bytes(turned)
+    file.with_name(file.name + ".turning").replace(file)
+    store[str(ou)][file.relative_to(root).as_posix()] = turns
+    store = {u: {f: t for f, t in files.items() if t} for u, files in store.items()}
+    saved = DOWNLOADS / "_rotations.json"
+    saved.with_suffix(".part").write_text(json.dumps({u: f for u, f in store.items() if f}, indent=1), encoding="utf-8")
+    saved.with_suffix(".part").replace(saved)
+    row = _reprocess(ou, fresh={file})
+    _status(keep=True)
+    return f"{_turned_note(file.name, chosen, pages, degrees, turns)}\n\n{_summary([row])}"
+
+
+def _turned_note(name: str, chosen: list, pages: str, degrees: int, turns: dict) -> str:
+    """What rotate did, in words: which pages, which way, and where that leaves the file."""
+    runs = []  # the pages as ranges: 1, 3-5
+    for n in sorted(chosen):
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    which = "every page" if not pages.strip() else ("pages " if len(chosen) > 1 else "page ") + ", ".join(
+        f"{a}" if a == b else f"{a}-{b}" for a, b in runs)
+    way = f"{abs(degrees)}° {'clockwise' if degrees > 0 else 'counterclockwise'}"
+    done = f"Turned {which} of {name} {way}" if degrees % 360 else f"Left {which} of {name} as turned before"
+    after = " It is now as DTU Learn sent it." if not turns else ""
+    return f"{done}, and read it again.{after}"
+
+
+def _page_numbers(text: str, count: int) -> list:
+    """Pages as rotate takes them, "1,3-5", within a PDF of count pages; all for ""."""
+    if not text.strip():
+        return list(range(1, count + 1))
+    chosen = []
+    for part in text.replace(" ", "").split(","):
+        m = re.fullmatch(r"(\d+)(?:-(\d+))?", part)
+        if not m:
+            raise RuntimeError(f"{part!r} is not a page or a range of pages, as 3 or 3-5.")
+        first, last = int(m.group(1)), int(m.group(2) or m.group(1))
+        if not 1 <= first <= last <= count:
+            raise RuntimeError(f"The PDF has pages 1 to {count}, so not {part}.")
+        chosen += range(first, last + 1)
+    return list(dict.fromkeys(chosen))
 
 
 def _powershell(command: list) -> str:
@@ -235,7 +310,7 @@ def completions(shell: str) -> str:
         takes = {p: v for p, v in inspect.signature(fn).parameters.items() if p != "ctx"}
         flags = [f for p, v in takes.items() if v.default is False for f in (SHORT.get(p), _flag(p)) if f]
         first = next((p for p, v in takes.items() if v.default is not False), "")
-        arg = ("course" if first in ("org_unit_id", "course") else "file" if first == "plugins"
+        arg = ("course" if first in ("org_unit_id", "course") else "file" if first in ("plugins", "path")
                else list(SHELLS) if first == "shell" else "")
         spec.append((name, inspect.getdoc(fn).splitlines()[0], flags, arg))
     # The commands main() answers itself, which COMMANDS does not hold.
@@ -310,6 +385,7 @@ COMMANDS = {
         download_course,
         download_term,
         reprocess,
+        rotate,
         update,
         install_learnharness,
         completions,

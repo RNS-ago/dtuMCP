@@ -367,3 +367,54 @@ def test_install_completions(monkeypatch, tmp_path):
     monkeypatch.setenv("SHELL", "/usr/bin/fish")
     with pytest.raises(RuntimeError, match="Name the shell"):
         cli.install_completions()
+
+
+def test_rotate(tmp_path):
+    # rotate keeps its turns beside the course folders, adds to them, and reads that file again
+    from test_pdfmath import _two_pages
+
+    root = tmp_path / "41733 Casting"
+    (root / "Week 1").mkdir(parents=True)
+    (root / "_course-326227.json").write_text("{}")
+    pdf = root / "Week 1" / "scan.pdf"
+    pdf.write_bytes(_two_pages())
+    assert mod._page_numbers("", 3) == [1, 2, 3] and mod._page_numbers("3, 1-2,2", 5) == [3, 1, 2]
+    for bad in ("0", "2-9", "x"):
+        try:
+            mod._page_numbers(bad, 5)
+            raise AssertionError(bad)
+        except RuntimeError:
+            pass
+    downloads, reprocess, summary, asked = mod.DOWNLOADS, mod._reprocess, mod._summary, []
+    try:
+        mod.DOWNLOADS = tmp_path
+        mod._reprocess = lambda ou, fresh=None: asked.append((ou, fresh)) or ("41733", (), [])
+        mod._summary = lambda rows: "summary"
+        assert "Turned page 2 of scan.pdf 90° clockwise, and read it again.\n" in mod.rotate(str(pdf), 90, "2")
+        assert mod._turned_note("a.pdf", [5, 1, 3, 4], "5,1,3-4", -90, {"1": 90}) \
+            == "Turned pages 1, 3-5 of a.pdf 90° counterclockwise, and read it again."
+        assert mod._turned_note("a.pdf", [2], "2-2", 360, {}) \
+            == "Left page 2 of a.pdf as turned before, and read it again. It is now as DTU Learn sent it."
+        mod.rotate(str(pdf), 90, "")
+        assert mod._rotations() == {"326227": {"Week 1/scan.pdf": {"1": 90, "2": 180}}}
+        assert asked == [(326227, {pdf.resolve()})] * 2
+        assert b"/Rotate 180 " in pdf.read_bytes() and b"/Rotate 0" in pdf.read_bytes()  # 90 + 90; 180 + 180
+        mod.rotate(str(pdf), -90)  # page 1 back where it was: only page 2's turn stays
+        assert mod._rotations() == {"326227": {"Week 1/scan.pdf": {"2": 90}}}
+        assert mod.rotate(str(pdf), -90, "2").startswith(  # and all undone: the file as it was
+            "Turned page 2 of scan.pdf 90° counterclockwise, and read it again. It is now as DTU Learn sent it.")
+        assert mod._rotations() == {} and pdf.read_bytes() == _two_pages()
+        mod.rotate(str(pdf), 90, "2")
+        # a download saves the file anew: _turn_saved turns it again, and again changes nothing
+        mod._turn_saved(root, 326227, [pdf])
+        once = pdf.read_bytes()
+        mod._turn_saved(root, 326227, [pdf])
+        assert pdf.read_bytes() == once and mod._original(once) == _two_pages() and b"/Rotate 270" in once
+        for bad in ((str(tmp_path / "nothere.pdf"), 90), (str(pdf), 45)):
+            try:
+                mod.rotate(*bad)
+                raise AssertionError(bad)
+            except RuntimeError:
+                pass
+    finally:
+        mod.DOWNLOADS, mod._reprocess, mod._summary = downloads, reprocess, summary
