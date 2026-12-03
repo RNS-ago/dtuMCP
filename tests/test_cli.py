@@ -58,6 +58,11 @@ def test_force_flag():
                               capture_output=True, text=True, timeout=60)
         assert done.stdout.strip() == says, (argv, done)
     assert "download_course <org_unit_id> [-f|--force]" in mod._usage()
+    # A command's --help is its own usage and description, not a course number (reprocess took it for one)
+    done = subprocess.run([sys.executable, "-c", script, "reprocess", "--help"], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and done.stdout.startswith("Usage: ") and "reprocess <course> [-f|--force]" in done.stdout \
+        and "Command line only." in done.stdout, done
 
 
 def test_usage_sections():

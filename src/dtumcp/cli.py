@@ -321,6 +321,15 @@ COMMANDS = {
 LEARNHARNESS = {"video_link", "course_tab"}  # commands only the LearnHarness plugin calls
 
 
+def _synopsis(name: str) -> str:
+    """A command's arguments, as its usage line shows them: <param> [-f|--force]."""
+    takes = inspect.signature(COMMANDS[name]).parameters
+    flags = [p for p, v in takes.items() if v.default is False]
+    params = " ".join(f"<{p}>" for p in takes if p != "ctx" and p not in flags)
+    options = " ".join(f"[{SHORT[p]}|{_flag(p)}]" if p in SHORT else f"[{_flag(p)}]" for p in flags)
+    return " ".join(filter(None, [params, options]))
+
+
 def _usage(colour: bool = False) -> str:
     """Build the help text from the same docstrings the MCP tools advertise,
     in colour for --help at a terminal."""
@@ -331,12 +340,7 @@ def _usage(colour: bool = False) -> str:
         return [" ".join(filter(None, [f"  {paint('1;36', name)}", paint("33", args)])), f"      {about}"]
 
     def command(name: str) -> list:
-        fn = COMMANDS[name]
-        takes = inspect.signature(fn).parameters
-        flags = [p for p, v in takes.items() if v.default is False]
-        params = " ".join(f"<{p}>" for p in takes if p != "ctx" and p not in flags)
-        options = " ".join(f"[{SHORT[p]}|{_flag(p)}]" if p in SHORT else f"[{_flag(p)}]" for p in flags)
-        return entry(name, " ".join(filter(None, [params, options])), inspect.getdoc(fn).splitlines()[0])
+        return entry(name, _synopsis(name), inspect.getdoc(COMMANDS[name]).splitlines()[0])
 
     tools = {t.name for t in anyio.run(mcp.list_tools)}
     variable = lambda name, about: f"  {paint('36', f'{name:<20}')} {about}"
@@ -464,6 +468,9 @@ def main() -> None:
             raise SystemExit(0)
         if name not in COMMANDS:
             raise SystemExit(f"Unknown command {name!r}.\n\n{_usage()}")
+        if {"-h", "--help"} & set(sys.argv[2:]):  # the command's own help, never an argument to it
+            print(" ".join(filter(None, ["Usage:", RUN, name, _synopsis(name)])) + "\n\n" + inspect.getdoc(COMMANDS[name]))
+            raise SystemExit(0)
         # -f or --force, anywhere after the command, for the downloads: replace
         # each course's folder with a fresh copy. Any other yes/no argument
         # is --<name> too, as update's --force-reprocess, and some have a short one (SHORT).
