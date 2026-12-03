@@ -33,7 +33,7 @@ def _numbered_pages(text: str, marks: dict | None = None, rebuilt: dict | None =
             pages[int(n) - 1] = page
     on = {}
     for kind, label in (("images", "images"), ("drawing", "drawing"), ("math", "math"),
-                        ("symbols", "unreadable symbols")):
+                        ("symbols", "unreadable symbols"), ("scanned", "no text layer")):
         for n in (marks or {}).get(kind, ()):
             on.setdefault(n, []).append(label)
     for n, hidden in (marks or {}).get("hidden", ()):  # _hidden_text: left out, said so
@@ -81,11 +81,25 @@ def _page_marks(path: Path, step=lambda: None) -> dict:
 
 
 def _math_count(path: Path) -> int:
-    """How many math pages _page_marks will rebuild in a PDF, for its progress."""
+    """How many pages _page_marks will read formulas on in a PDF, for its
+    progress: its math pages and its scans."""
     try:
-        return len(_math_pages(_poppler("pdftohtml", "-enc", "UTF-8", "-xml", "-i", "-stdout", "-q", path))[0])
+        math, pages = _math_pages(_poppler("pdftohtml", "-enc", "UTF-8", "-xml", "-i", "-stdout", "-q", path))
+        return len(math | _scanned(path, _picture_pages(_poppler("pdfimages", "-list", path, timeout=60), pages)))
     except Exception:  # as _page_marks: an odd PDF counts none
         return 0
+
+
+SCAN_TEXT = 30  # characters, at most, of text on a page taken for a scan: a page number, a stamp
+
+
+def _scanned(path: Path, images: set) -> set[int]:
+    """The pages with a picture (_picture_pages) and next to no text: a scan
+    or a photo of pages, with no text layer, whose displayed formulas
+    _write_math_text reads all the same. None when pdftotext is missing."""
+    raw = _poppler("pdftotext", "-enc", "UTF-8", "-q", path, "-")  # a form feed a page; "" when it failed
+    plain = raw.removesuffix("\f").split("\f")
+    return {n for n in images if n <= len(plain) and len(re.sub(r"\s", "", plain[n - 1])) < SCAN_TEXT} if raw else set()
 
 
 def _from_tex(path: Path) -> bool:
@@ -101,13 +115,14 @@ def _marks(path: Path, step=lambda: None) -> dict:
         _poppler("pdftocairo", "-svg", path, svg)
         drawing, rules, width, delimiters, figures = _drawing_pages(svg) if svg.exists() else (set(), [], 0.0, [], [])
     images = _picture_pages(_poppler("pdfimages", "-list", path, timeout=60), pages)
+    scans = _scanned(path, images)
     words = _word_boxes(_poppler("pdftotext", "-enc", "UTF-8", "-bbox", path, "-")) if math else []
     # Only TeX draws every formula as text: Word's and PowerPoint's, through Distiller,
     # can come out as outlines, which _on_figure would take for a figure.
     if not _from_tex(path):
         figures = []
     try:
-        _write_math_text(path, xml, math, rules, width, delimiters, words, figures, step)
+        _write_math_text(path, xml, math, rules, width, delimiters, words, figures, step, scans)
     except OSError:  # no rebuilt math beside the PDF; its marks still count
         pass
     try:
@@ -115,7 +130,8 @@ def _marks(path: Path, step=lambda: None) -> dict:
     except OSError:
         symbols = set()
     marks = {kind: sorted(found) for kind, found in
-             (("images", images), ("drawing", drawing), ("math", math), ("symbols", symbols)) if found}
+             (("images", images), ("drawing", drawing), ("math", math), ("symbols", symbols),
+              ("scanned", scans)) if found}
     if hidden := _hidden_text(xml):
         marks["hidden"] = hidden
     return marks
@@ -1061,14 +1077,16 @@ def _word_boxes(bbox: str) -> list:
 
 
 def _write_math_text(path: Path, xml: str, math: set, rules: list, width: float, delimiters: list = (),
-                     words: list = (), figures: list = (), step=lambda: None) -> None:
+                     words: list = (), figures: list = (), step=lambda: None, scans=()) -> None:
     """Rebuild the math pages of a PDF (_rebuild_page) and keep them in a file
     beside it, for _numbered_pages. A page whose rebuild has fewer letters
     than pdftotext's text is left out: pdftohtml skips text it cannot place,
     such as a scan's hidden OCR layer. The file holds the PDF's size, so a
     PDF downloaded again without it is not read with stale pages. words are
     _word_boxes's, figures _drawing_pages's figure boxes; step() is called
-    after each math page."""
+    after each math page. A scanned page (scans, _scanned) has no text to
+    rebuild: its displayed formulas alone are kept, a $$LaTeX$$ line each,
+    top to bottom."""
     side = path.with_name(path.name + MATH_TEXT)
     pages = {}
     try:
@@ -1102,10 +1120,31 @@ def _write_math_text(path: Path, xml: str, math: set, rules: list, width: float,
                     read = _reader(path, n, figures[n - 1] if n <= len(figures) else ())
                     pages[str(n)] = rebuild(read) if read else text
             step()
+    for n in sorted(set(scans) - set(math)):
+        read = _reader(path, n)
+        found = read() if read else []
+        if found:
+            pages[str(n)] = "\n".join(f"$${latex}$$" for _, latex in _reading_order(found))
+        step()
     if pages:
         side.write_text(json.dumps({"size": path.stat().st_size, "pages": pages}, ensure_ascii=False), encoding="utf-8")
     else:
         side.unlink(missing_ok=True)
+
+
+def _reading_order(found: list) -> list:
+    """Formulas read off a scanned page ((box, LaTeX), formulas._reader) top
+    to bottom; in two columns, as a book's two pages scanned as one, the left
+    one's first: the columns split at the widest gap across that no box spans."""
+    found = sorted(found, key=lambda f: f[0][0])
+    gaps, reach = [], float("-inf")
+    for i in range(1, len(found)):
+        reach = max(reach, found[i - 1][0][2])
+        if found[i][0][0] > reach:
+            gaps.append((found[i][0][0] - reach, i))
+    cut = max(gaps)[1] if gaps else len(found)
+    top = lambda f: (f[0][1], f[0][0])
+    return sorted(found[:cut], key=top) + sorted(found[cut:], key=top)
 
 
 def _math_text(path: Path) -> dict:

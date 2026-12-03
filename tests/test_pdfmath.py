@@ -560,6 +560,30 @@ def test_rebuilt_pages_kept():
     assert mod._math_pages("") == (set(), 0)
 
 
+def test_scanned_pages(tmp_path):
+    # A page with a picture and next to no text is a scan: its displayed formulas are read
+    # all the same, a $$ line each, top to bottom. No pdftotext, no scans.
+    out = {"pdftotext": "A page of text, as long as a sentence is.\f  12 \f\f"}
+    poppler, reader = mod._poppler, mod._reader
+    found = {2: [((50, 300, 200, 320), r"b=2"), ((40, 100, 220, 130), r"K_I=\sigma\sqrt{\pi a}")], 3: []}
+    try:
+        mod._poppler = lambda tool, *a, **kw: out.get(tool, "")
+        assert mod._scanned(Path("x.pdf"), {1, 2, 3}) == {2, 3}
+        out.clear()
+        assert mod._scanned(Path("x.pdf"), {1, 2, 3}) == set()
+        mod._reader = lambda path, n, figures=(): lambda sentences=(): found[n]
+        scan = tmp_path / "scan.pdf"
+        scan.write_bytes(b"%PDF fake")
+        steps = []
+        mod._write_math_text(scan, "", set(), [], 0.0, step=lambda: steps.append(1), scans={2, 3})
+    finally:
+        mod._poppler, mod._reader = poppler, reader
+    assert mod._math_text(scan) == {"2": "$$K_I=\\sigma\\sqrt{\\pi a}$$\n$$b=2$$"} and len(steps) == 2
+    # A book's two pages scanned as one: the left page's formulas first, each page top to bottom
+    spread = [((450, 50, 600, 70), "c"), ((80, 100, 300, 120), "a"), ((100, 300, 250, 320), "b"), ((460, 200, 590, 220), "d")]
+    assert [latex for _, latex in mod._reading_order(spread)] == ["a", "b", "c", "d"]
+
+
 def test_drawn_brackets_and_svg_figures():
     # Word and PowerPoint draw a formula's growing brackets as filled outlines:
     # "(" and ")" in one path, closed by a lone moveto; "{", "]" and a "|". A T

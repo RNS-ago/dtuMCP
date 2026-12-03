@@ -23,7 +23,7 @@ from .pdfmath import _math_text
 # offline pages go on searching by themselves, and brought up to date before
 # every search: a course whose record changed since it was indexed is indexed
 # again, and one whose folder is gone is dropped.
-INDEX_VERSION = 4
+INDEX_VERSION = 5  # 5: a formula's \frac{a}{b} as a / b (_infix)
 INDEX_SCHEMA = (
     "DROP TABLE IF EXISTS courses",
     "DROP TABLE IF EXISTS docs",
@@ -383,13 +383,45 @@ MATH_NAMES = set(GREEK.values()) | set(SIGNS.values()) | set(SAME.values()) | se
     "prime".split())
 
 
+FRACTION = re.compile(r"\\[cdt]?frac(?![A-Za-z])")
+
+
+def _infix(text: str) -> str:
+    """LaTeX's fractions written as typed: \\frac{a}{W} as {a}/{W}, so
+    search_formulas sees a/W in the order a query gives it. A fraction
+    missing its parts is left to SAME."""
+    def group(at: int) -> int | None:  # where the argument starting at (after spaces) ends
+        while at < len(text) and text[at] == " ":
+            at += 1
+        if at >= len(text) or text[at] == "}":
+            return None
+        if text[at] == "{":
+            depth = 0
+            for end in range(at, len(text)):
+                depth += {"{": 1, "}": -1}.get(text[end], 0)
+                if not depth:
+                    return end + 1
+            return None
+        m = re.compile(r"\\[A-Za-z]+|\\.|.").match(text, at)
+        return m.end()
+    while True:
+        for m in FRACTION.finditer(text):
+            a = group(m.end())
+            b = a and group(a)
+            if b:
+                text = text[:m.start()] + "{" + text[m.end():a] + "}/{" + text[a:b] + "}" + text[b:]
+                break
+        else:
+            return text
+
+
 def _math_words(text: str) -> list[str]:
     """A formula, in LaTeX, Unicode or plain words, as the words search_formulas
     matches: σ_rr, \\sigma_{rr} and 𝜎_{𝑟𝑟} all give sigma _ r r. Letters run
     together are single letters but for the names in MATH_NAMES; signs and
     commands go by their LaTeX names (SIGNS, SAME); what only sets the look
     (LAYOUT, braces, brackets, spacing) is left out."""
-    text = unicodedata.normalize("NFKC", text)  # 𝜎 σ, ℤ Z, ² 2
+    text = _infix(unicodedata.normalize("NFKC", text))  # 𝜎 σ, ℤ Z, ² 2
     text = re.sub(r"\\(begin|end)\{[^}]*\}(\{[lcr|]*\})?", " ", text)
     words = []
     for m in re.finditer(r"\\([A-Za-z]+)\*?|\\.|[^\W\d_]+|\d+(?:\.\d+)?|\S", text):

@@ -367,7 +367,9 @@ What an agent can call. Each also runs from the [command line](#command-line).
   `\left`/`\right` or environments do not pair up, or that holds nothing
   but spacing, gets one more try on a cleaned crop, then is left out and the
   rebuild's text stands. Formulas within a line of text keep the rebuild's
-  notation. It takes about 0.4 s a page and 0.8 s a formula: a 100-page set
+  notation. A scanned page, a picture with no text layer, has its displayed
+  formulas read the same way, top to bottom and a book's left page first;
+  its words stay unread, and its heading says `no text layer`. It takes about 0.4 s a page and 0.8 s a formula: a 100-page set
   of lecture notes adds two to three minutes to its download. The models,
   about 200 MB, download into the data folder's `models/` on the first
   download that needs them, each file checked against its SHA-256; the

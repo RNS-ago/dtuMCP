@@ -345,9 +345,10 @@ def _fetch_course(ou: int, prefix: str, report, force: bool = False) -> tuple:
 # Which processing made a course's saved copy, kept in its record. Bump it
 # when a change alters what _process or _resave makes of the same files, so
 # dtumcp update reprocesses the courses an older version saved.
-PROCESSING = 5  # 2: displayed formulas read from the page image (formulas.py); 3: equation
+PROCESSING = 6  # 2: displayed formulas read from the page image (formulas.py); 3: equation
 # numbers read apart, topic files no longer named Lecture01.pdf.pdf (_stem; a copy saved before keeps those names until download_course --force); 4: of nested formula boxes, the inner ones;
 # 5: a page's own $$ set apart, \fbox read as \boxed (pdfmath.DOLLARS, formulas._tidy)
+# 6: the displayed formulas of scanned pages, with no text layer (pdfmath._scanned)
 
 
 def _process(root, ou: int, name: str, modules, news, files: dict, fetch_linked, pool, say, stamp: dict) -> dict:

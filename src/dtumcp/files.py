@@ -17,7 +17,7 @@ from .app import BASE, DOWNLOADS, LE, LP
 from .text import TEXT_LIMIT, _html_text, _ooxml_text, _pdf_text, _sheet_text
 from .client import _paged
 from .courses import _topic_fetch
-from .pdfmath import MATH_FIGURES, MATH_NOTATION, _from_tex, _math_text, _numbered_pages, _page_marks, _save
+from .pdfmath import MATH_FIGURES, MATH_NOTATION, _from_tex, _math_text, _poppler, _numbered_pages, _page_marks, _save
 
 
 def _blocks(result) -> list[dict]:
@@ -97,6 +97,8 @@ def _file_text(content: bytes, ctype: str, name: str, title, path: Path | None =
 
     if "pdf" in ctype or name.lower().endswith(".pdf"):
         text = _pdf_text(path)
+        if not text and _math_text(path):  # a scan, with formulas read off its pages: a page each, empty
+            text = _poppler("pdftotext", "-q", path, "-")
         if text:
             # Reading the PDF itself renders every page as an image, which costs
             # roughly ten times the tokens of its text. Extraction drops figures
@@ -133,9 +135,10 @@ def _file_text(content: bytes, ctype: str, name: str, title, path: Path | None =
                 f"not survive extraction, and mathematical notation "
                 f"{'only roughly' if rebuilt else 'does not either'}: open it, or "
                 f"see those pages with get_pdf_pages. A page "
-                f"heading says when the page has images, a drawing, math or "
+                f"heading says when the page has images, a drawing, math, "
                 f"unreadable symbols (a font its text cannot name, so look at "
-                f"the page for those); "
+                f"the page for those) or no text layer (a scan: its words are not "
+                f"read, only its displayed formulas, so look at the page); "
                 f"a figure of level and upright lines alone (a grid, a "
                 f"table) is not marked.{MATH_NOTATION if rebuilt else ''}"
                 f"{MATH_FIGURES if rebuilt and '$$' in str(rebuilt) and not _from_tex(path) else ''}]"

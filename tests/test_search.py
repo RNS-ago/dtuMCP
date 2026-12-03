@@ -140,7 +140,9 @@ def test_index_records():
 def test_search_formulas():
     # A formula's words read alike from LaTeX, Unicode and plain words
     words = lambda text: " ".join(mod._math_words(text))
-    assert words(r"\sigma_{rr} \le \frac{a}{b}") == "sigma _ r r leq / a b", words(r"\sigma_{rr} \le \frac{a}{b}")
+    assert words(r"\sigma_{rr} \le \frac{a}{b}") == "sigma _ r r leq a / b", words(r"\sigma_{rr} \le \frac{a}{b}")
+    # fractions in the order they are typed, nested ones too; one missing a part keeps its /
+    assert words(r"\dfrac{\frac{x}{y}}{z} + \frac12") == "x / y / z + 1 / 2" and words(r"\frac{a}") == "/ a"
     assert words("𝜎_{𝑟𝑟} ≤ (𝑎)/(𝑏)") == "sigma _ r r leq a / b" and words("sigma_rr") == "sigma _ r r"
     assert words(r"\left(\mathrm{max}\,x\right)\begin{array}{ll}y\end{array}") == "max x y"
     assert words("cos𝜃 Av") == "cos theta a v"
