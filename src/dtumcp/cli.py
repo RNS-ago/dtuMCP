@@ -71,14 +71,19 @@ def reprocess(course: int | str = 0, force: bool = False) -> str:
 def rotate(path: str, degrees: int, pages: str = "") -> str:
     """Turn a saved PDF's pages clockwise by degrees, for one scanned or saved turned.
 
-    path is the saved file, as get_file names it; degrees a multiple of
+    path is the saved file, as get_file names it, or from the courses
+    folder ("02231 Cryptography fundamentals, Fall 2026/Week 1/x.pdf",
+    which Tab completes); degrees a multiple of
     90 (-90 turns back); pages a list such as 1,3-5, left out every page.
     The file is turned for every viewer, and read again: its text, scans
     and formulas. The turn is kept apart from the course folder and made
     again after each download, which saves DTU Learn's copy anew; a turn
     back to where it was undoes it. Command line only.
     """
-    file = Path(path).expanduser().resolve()
+    file = Path(path).expanduser()
+    if not file.is_absolute() and not file.exists():
+        file = DOWNLOADS / file
+    file = file.resolve()
     root = next((p for p in file.parents if any(p.glob("_course-*.json"))), None)
     if file.suffix.lower() != ".pdf" or not file.is_file() or root is None:
         raise RuntimeError(f"{path} is not a PDF of a saved course: get_file says where each is saved.")
@@ -310,8 +315,8 @@ def completions(shell: str) -> str:
         takes = {p: v for p, v in inspect.signature(fn).parameters.items() if p != "ctx"}
         flags = [f for p, v in takes.items() if v.default is False for f in (SHORT.get(p), _flag(p)) if f]
         first = next((p for p, v in takes.items() if v.default is not False), "")
-        arg = ("course" if first in ("org_unit_id", "course") else "file" if first in ("plugins", "path")
-               else list(SHELLS) if first == "shell" else "")
+        arg = ("course" if first in ("org_unit_id", "course") else "saved" if first == "path"
+               else "file" if first == "plugins" else list(SHELLS) if first == "shell" else "")
         spec.append((name, inspect.getdoc(fn).splitlines()[0], flags, arg))
     # The commands main() answers itself, which COMMANDS does not hold.
     spec += [("file_text", "Print a saved file's text, as get_file does a topic's", [], "file"),

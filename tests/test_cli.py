@@ -299,6 +299,9 @@ def test_completions(tmp_path):
     (downloads / "02231 Cryptography fundamentals, Fall 2026").mkdir(parents=True)
     (downloads / "notes").mkdir()
     (downloads / "12345 a file").write_text("")
+    (downloads / "02231 Cryptography fundamentals, Fall 2026" / "Week 1").mkdir()
+    (downloads / "02231 Cryptography fundamentals, Fall 2026" / "Week 1" / "slides 1.pdf").write_text("")
+    (downloads / "02231 Cryptography fundamentals, Fall 2026" / "Week 1" / "notes.txt").write_text("")
     cases = [  # (words typed, the one being completed, what is offered)
         (["dtumcp", "download_c"], {"download_course"}),
         (["dtumcp", "reprocess", "-"], {"-f", "--force", "--args"}),
@@ -306,6 +309,10 @@ def test_completions(tmp_path):
         (["dtumcp", "course_contents", ""], {"02231"}),
         (["dtumcp", "--json", "list_c"], {"list_courses"}),
         (["dtumcp", "completions", "z"], {"zsh"}),
+        # rotate's path, from the courses folder: folders and PDFs only.
+        (["dtumcp", "rotate", "0223"], {"02231 Cryptography fundamentals, Fall 2026/"}),
+        (["dtumcp", "rotate", "02231 Cryptography fundamentals, Fall 2026/Week 1/"],
+         {"02231 Cryptography fundamentals, Fall 2026/Week 1/slides 1.pdf"}),
     ]
     real = cli.DOWNLOADS
     try:
@@ -320,17 +327,19 @@ def test_completions(tmp_path):
         done = subprocess.run(["bash", "-c", f"source {tmp_path}/bash.sh; COMP_WORDS=({words}); "
                                f"COMP_CWORD={len(typed) - 1}; _dtumcp; printf '%s\\n' \"${{COMPREPLY[@]}}\""],
                               capture_output=True, text=True, timeout=30)
-        assert set(done.stdout.split()) == offered, ("bash", typed, done)
+        assert set(done.stdout.splitlines()) == offered, ("bash", typed, done)
     if not shutil.which("zsh"):
         return
     # zsh's completion builtins stood in for, printing what they are given;
     # the stand-ins do not filter by what was typed, as zsh does afterwards.
     stubs = ("compdef() { :; }; compadd() { [[ $1 == -- ]] && shift; print -l -- \"$@\"; }; "
-             "_describe() { local -a a; a=(\"${(@P)2}\"); print -l -- \"${a[@]%%:*}\"; }; _files() { print FILES; }; ")
+             "_describe() { local -a a; a=(\"${(@P)2}\"); print -l -- \"${a[@]%%:*}\"; }; _files() { print FILES$1; }; ")
     for typed, offered in [(["dtumcp", "reprocess", "-"], {"-f", "--force", "--args"}),
                            (["dtumcp", "course_contents", ""], {"02231"}),
                            (["dtumcp", "completions", ""], {"zsh", "bash", "powershell"}),
-                           (["dtumcp", "file_text", "x"], {"FILES"})]:
+                           (["dtumcp", "file_text", "x"], {"FILES"}),
+                           (["dtumcp", "rotate", "x"], {"FILES-W"}),
+                           (["dtumcp", "rotate", "./x"], {"FILES"})]:
         words = " ".join(f"'{w}'" for w in typed)
         done = subprocess.run(["zsh", "-fc", f"{stubs} source {tmp_path}/zsh.zsh; words=({words}); "
                                f"CURRENT={len(typed)}; PREFIX='{typed[-1]}'; _dtumcp"],
@@ -395,7 +404,7 @@ def test_rotate(tmp_path):
             == "Turned pages 1, 3-5 of a.pdf 90° counterclockwise, and read it again."
         assert mod._turned_note("a.pdf", [2], "2-2", 360, {}) \
             == "Left page 2 of a.pdf as turned before, and read it again. It is now as DTU Learn sent it."
-        mod.rotate(str(pdf), 90, "")
+        mod.rotate("41733 Casting/Week 1/scan.pdf", 90, "")  # from the courses folder, as Tab completes it
         assert mod._rotations() == {"326227": {"Week 1/scan.pdf": {"1": 90, "2": 180}}}
         assert asked == [(326227, {pdf.resolve()})] * 2
         assert b"/Rotate 180 " in pdf.read_bytes() and b"/Rotate 0" in pdf.read_bytes()  # 90 + 90; 180 + 180

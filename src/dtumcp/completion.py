@@ -6,8 +6,9 @@ numbers are the one thing looked up as you type, from the names of the
 saved course folders ("02231 Cryptography fundamentals, Fall 2026").
 
 spec is a list of (command, what it does, its flags, what its first argument
-is): "course" for a course number, "file" for a path, a list of the words it
-takes, or "" for anything else.
+is): "course" for a course number, "file" for a path, "saved" for a PDF
+under the saved courses (typed from there, unless it starts with / ~ or .),
+a list of the words it takes, or "" for anything else.
 """
 
 SHELLS = ("zsh", "bash", "powershell")
@@ -53,7 +54,17 @@ _dtumcp() {
         COMPREPLY=($(compgen -W "$(_dtumcp_courses)" -- "$cur"))
     elif (( COMP_CWORD == i + 1 )) && [[ $kind == words ]]; then
         COMPREPLY=($(compgen -W "$choices" -- "$cur"))
-    elif [[ $kind == file ]]; then
+    elif [[ $kind == saved && $cur != [/~.]* ]]; then
+        local root=@DOWNLOADS@ f
+        compopt -o filenames 2>/dev/null
+        while IFS= read -r f; do
+            if [[ -d $f ]]; then COMPREPLY+=("${f#"$root"/}/")
+            elif [[ $f == *.[pP][dD][fF] ]]; then COMPREPLY+=("${f#"$root"/}")
+            fi
+        done < <(compgen -f -- "$root/$cur")
+        # bash looks for the folder from here, not root, so would end it with a space
+        [[ ${#COMPREPLY[@]} == 1 && $COMPREPLY == */ ]] && compopt -o nospace 2>/dev/null
+    elif [[ $kind == file || $kind == saved ]]; then
         compopt -o filenames 2>/dev/null
         COMPREPLY=($(compgen -f -- "$cur"))
     fi
@@ -89,7 +100,9 @@ _dtumcp() {
         _describe course courses
     elif (( CURRENT == i + 1 )) && [[ $kind == words ]]; then
         compadd -- ${=choices}
-    elif [[ $kind == file ]]; then
+    elif [[ $kind == saved && $PREFIX != [/~.]* ]]; then
+        _files -W @DOWNLOADS@ -g '*.(pdf|PDF)'
+    elif [[ $kind == file || $kind == saved ]]; then
         _files
     fi
 }
@@ -126,6 +139,15 @@ Register-ArgumentCompleter -Native -CommandName dtumcp, dtumcp.exe -ScriptBlock 
                 ForEach-Object { ($_.Name -split ' ', 2)[0] } | Where-Object { $_ -match '^\d{5}$' })
         } elseif ($words.Count -eq $i + 1 -and $cmd.Kind -eq 'words') {
             $names = @($cmd.Choices)
+        } elseif ($words.Count -eq $i + 1 -and $cmd.Kind -eq 'saved' -and $wordToComplete -notmatch '^[''"]?([/\\~.]|\w:)') {
+            # A path under the saved courses, from there and quoted whole, which the filter below cannot match.
+            $root = @DOWNLOADS@
+            $typed = $wordToComplete.Trim([char[]]"'`"")
+            return Get-ChildItem -Path (Join-Path $root "$typed*") -ErrorAction SilentlyContinue |
+                Where-Object { $_.PSIsContainer -or $_.Extension -eq '.pdf' } | ForEach-Object {
+                    $rel = $_.FullName.Substring($root.Length + 1) + $(if ($_.PSIsContainer) { [IO.Path]::DirectorySeparatorChar })
+                    [System.Management.Automation.CompletionResult]::new("'" + $rel.Replace("'", "''") + "'", $rel, 'ProviderItem', $rel)
+                }
         }
         # Nothing found leaves PowerShell to complete a path, as a file argument wants.
         $found = @($names | Sort-Object -Unique | ForEach-Object { [pscustomobject]@{ Text = $_; Tip = $_ } })
