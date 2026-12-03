@@ -561,27 +561,33 @@ def test_rebuilt_pages_kept():
 
 
 def test_scanned_pages(tmp_path):
-    # A page with a picture and next to no text is a scan: its displayed formulas are read
-    # all the same, a $$ line each, top to bottom. No pdftotext, no scans.
+    # A page with a picture and next to no text is a scan. No pdftotext, no scans.
     out = {"pdftotext": "A page of text, as long as a sentence is.\f  12 \f\f"}
-    poppler, reader = mod._poppler, mod._reader
-    found = {2: [((50, 300, 200, 320), r"b=2"), ((40, 100, 220, 130), r"K_I=\sigma\sqrt{\pi a}")], 3: []}
+    poppler, reader, lines = mod._poppler, mod._reader, mod._scan_lines
     try:
         mod._poppler = lambda tool, *a, **kw: out.get(tool, "")
         assert mod._scanned(Path("x.pdf"), {1, 2, 3}) == {2, 3}
         out.clear()
         assert mod._scanned(Path("x.pdf"), {1, 2, 3}) == set()
+        # Its words are read off its image and its displayed formulas too; a line the
+        # formula's box holds gives way to it, an equation number beside it joins its row
+        # unless the formula holds it already, and a page's own $$ is set apart
+        found = {2: [((40, 100, 220, 130), r"K_I=\sigma\sqrt{\pi a}"), ((40, 150, 220, 170), r"b=2\qquad (3.2)")], 3: []}
+        read = {2: [((40, 50, 300, 62), "The stress intensity factor costs $$5"), ((60, 108, 200, 122), "KI = o Vna"),
+                    ((240, 106, 270, 120), "(3.1)"), ((240, 154, 270, 166), "( 3.2)"), ((40, 200, 260, 212), "for a crack in a large plate.")], 3: []}
         mod._reader = lambda path, n, figures=(): lambda sentences=(): found[n]
+        mod._scan_lines = lambda path, n: read[n]
         scan = tmp_path / "scan.pdf"
         scan.write_bytes(b"%PDF fake")
         steps = []
         mod._write_math_text(scan, "", set(), [], 0.0, step=lambda: steps.append(1), scans={2, 3})
     finally:
-        mod._poppler, mod._reader = poppler, reader
-    assert mod._math_text(scan) == {"2": "$$K_I=\\sigma\\sqrt{\\pi a}$$\n$$b=2$$"} and len(steps) == 2
-    # A book's two pages scanned as one: the left page's formulas first, each page top to bottom
+        mod._poppler, mod._reader, mod._scan_lines = poppler, reader, lines
+    assert mod._math_text(scan) == {"2": "The stress intensity factor costs $ $5\n$$K_I=\\sigma\\sqrt{\\pi a}$$ (3.1)\n$$b=2\\qquad (3.2)$$\n"
+                                         "for a crack in a large plate."} and len(steps) == 2, mod._math_text(scan)
+    # A book's two pages scanned as one: the left page first, each page top to bottom
     spread = [((450, 50, 600, 70), "c"), ((80, 100, 300, 120), "a"), ((100, 300, 250, 320), "b"), ((460, 200, 590, 220), "d")]
-    assert [latex for _, latex in mod._reading_order(spread)] == ["a", "b", "c", "d"]
+    assert [text for _, text in mod._reading_order(spread)] == ["a", "b", "c", "d"]
 
 
 def test_drawn_brackets_and_svg_figures():

@@ -13,6 +13,7 @@ from html import unescape
 from pathlib import Path
 
 from .formulas import _reader
+from .textocr import read as _scan_lines
 from .text import PIECES, _pdf_text
 
 
@@ -33,7 +34,7 @@ def _numbered_pages(text: str, marks: dict | None = None, rebuilt: dict | None =
             pages[int(n) - 1] = page
     on = {}
     for kind, label in (("images", "images"), ("drawing", "drawing"), ("math", "math"),
-                        ("symbols", "unreadable symbols"), ("scanned", "no text layer")):
+                        ("symbols", "unreadable symbols"), ("scanned", "no text layer, read by OCR")):
         for n in (marks or {}).get(kind, ()):
             on.setdefault(n, []).append(label)
     for n, hidden in (marks or {}).get("hidden", ()):  # _hidden_text: left out, said so
@@ -589,7 +590,7 @@ MATH_NOTATION = (" On pages with math, formulas are written out from their layou
                  "usually right, but it can drop a term or misread a symbol, so look at the page before "
                  "relying on a formula's exact form.")
 # with MATH_NOTATION, for a PDF TeX did not make (_from_tex): formulas._on_figure cannot tell its figures
-MATH_FIGURES = (" This PDF was not made with TeX (it is from PowerPoint, Word or the like), so a "
+MATH_FIGURES = (" This PDF was not made with TeX (it is from PowerPoint, Word, a scanner or the like), so a "
                 "diagram with labels, or a logo, can come out as a $$ formula too.")
 
 
@@ -1085,8 +1086,8 @@ def _write_math_text(path: Path, xml: str, math: set, rules: list, width: float,
     PDF downloaded again without it is not read with stale pages. words are
     _word_boxes's, figures _drawing_pages's figure boxes; step() is called
     after each math page. A scanned page (scans, _scanned) has no text to
-    rebuild: its displayed formulas alone are kept, a $$LaTeX$$ line each,
-    top to bottom."""
+    rebuild: its words are read from its image (textocr) and its displayed
+    formulas as on a rebuilt page (_scan_text)."""
     side = path.with_name(path.name + MATH_TEXT)
     pages = {}
     try:
@@ -1122,9 +1123,8 @@ def _write_math_text(path: Path, xml: str, math: set, rules: list, width: float,
             step()
     for n in sorted(set(scans) - set(math)):
         read = _reader(path, n)
-        found = read() if read else []
-        if found:
-            pages[str(n)] = "\n".join(f"$${latex}$$" for _, latex in _reading_order(found))
+        if text := _scan_text(_scan_lines(path, n), read() if read else []):
+            pages[str(n)] = text
         step()
     if pages:
         side.write_text(json.dumps({"size": path.stat().st_size, "pages": pages}, ensure_ascii=False), encoding="utf-8")
@@ -1132,10 +1132,36 @@ def _write_math_text(path: Path, xml: str, math: set, rules: list, width: float,
         side.unlink(missing_ok=True)
 
 
+def _scan_text(lines: list, found: list) -> str:
+    """A scanned page's text from its image: the lines textocr read ((box,
+    text)), but those whose middle lies in a displayed formula's box (found,
+    formulas._reader), and the formulas as $$LaTeX$$; in reading order
+    (_reading_order), a row's pieces left to right on one line, as an
+    equation number beside its formula; one that formula's LaTeX holds
+    already, as \\qquad (2.25), is left out."""
+    def within(box, formula):
+        x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        return formula[0] <= x <= formula[2] and formula[1] <= y <= formula[3]
+    pieces = [(box, DOLLARS.sub("$ ", text)) for box, text in lines if not any(within(box, f) for f, _ in found)]
+    rows = []  # [top, bottom, pieces]
+    for box, text in _reading_order(pieces + [(box, f"$${latex}$$") for box, latex in found]):
+        if rows and rows[-1][0] <= (box[1] + box[3]) / 2 <= rows[-1][1]:
+            rows[-1][2].append((box, text))
+        else:
+            rows.append([box[1], box[3], [(box, text)]])
+    bare = lambda text: re.sub(r"\s", "", text)
+    out = []
+    for _, _, row in rows:
+        latex = "".join(bare(text) for _, text in row if text.startswith("$$"))
+        out.append(" ".join(text for _, text in sorted(row, key=lambda p: p[0][0])
+                            if text.startswith("$$") or not latex or bare(text) not in latex))
+    return "\n".join(out)
+
+
 def _reading_order(found: list) -> list:
-    """Formulas read off a scanned page ((box, LaTeX), formulas._reader) top
-    to bottom; in two columns, as a book's two pages scanned as one, the left
-    one's first: the columns split at the widest gap across that no box spans."""
+    """What was read off a scanned page, as (box, text), top to bottom; in
+    two columns, as a book's two pages scanned as one, the left one's first:
+    the columns split at the widest gap across that no box spans."""
     found = sorted(found, key=lambda f: f[0][0])
     gaps, reach = [], float("-inf")
     for i in range(1, len(found)):

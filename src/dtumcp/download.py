@@ -23,14 +23,14 @@ from mcp.server.mcpserver import Context
 from .app import DOWNLOADS, LE, RUN
 from .client import _client, _get
 from .courses import _copy
-from .pdfmath import _math_count, _original, _page_marks, _save, _tex_maps
+from .pdfmath import _math_count, _math_text, _original, _page_marks, _save, _tex_maps
 from .files import (
     REFERENCE, _course_name, _d2l_file, _dedupe_linked, _file_topics, _relink, _safe,
     _save_attachment, _save_linked, _save_topic, _stem,
 )
 from .index_page import _index_html, _search_entry, _search_pages, _write_landing
 from .search import _index, _sync_index
-from . import formulas, tasks
+from . import formulas, tasks, textocr
 
 
 def _course(ou: int, ctx: Context | None = None) -> dict:
@@ -168,9 +168,10 @@ def _summary(rows: list) -> str:
         for code, _, found in rows for head, details in found
         for line in [f"  ✗ {code}: {head}", *(f"      {d}" for d in details)]
     ]
-    if formulas._missing:  # silent otherwise: the math pages saved without their $$ formulas
-        problems.append(f"  ✗ Displayed formulas were not read, so math pages have no $$ formulas "
-                        f"({formulas._missing}). Fix that (a missing module: install dtumcp again, with "
+    # silent otherwise: math pages saved without their $$ formulas, scans without their words
+    if missing := formulas._missing or textocr._missing:
+        problems.append(f"  ✗ Page images were not read, so math pages have no $$ formulas and scanned pages "
+                        f"no text ({missing}). Fix that (a missing module: install dtumcp again, with "
                         f"uv tool install --reinstall), then run {RUN} reprocess --force.")
     if problems:
         out += ["", *problems]
@@ -345,10 +346,26 @@ def _fetch_course(ou: int, prefix: str, report, force: bool = False) -> tuple:
 # Which processing made a course's saved copy, kept in its record. Bump it
 # when a change alters what _process or _resave makes of the same files, so
 # dtumcp update reprocesses the courses an older version saved.
-PROCESSING = 6  # 2: displayed formulas read from the page image (formulas.py); 3: equation
+PROCESSING = 7  # 2: displayed formulas read from the page image (formulas.py); 3: equation
 # numbers read apart, topic files no longer named Lecture01.pdf.pdf (_stem; a copy saved before keeps those names until download_course --force); 4: of nested formula boxes, the inner ones;
 # 5: a page's own $$ set apart, \fbox read as \boxed (pdfmath.DOLLARS, formulas._tidy)
 # 6: the displayed formulas of scanned pages, with no text layer (pdfmath._scanned)
+# 7: the words of scanned pages too (textocr)
+
+
+def _with_scans(pages: list, path: Path, marks: dict | None) -> list:
+    """A PDF's search text, a string a page, with its scanned pages' (marks)
+    words and formulas as read from their images (.math.json): pdftotext has
+    nothing for them."""
+    scans = (marks or {}).get("scanned")
+    if not scans:
+        return pages
+    read = _math_text(path)
+    pages = list(pages) + [""] * (max(scans) - len(pages))
+    for n in scans:
+        if str(n) in read:
+            pages[n - 1] = " ".join(read[str(n)].split())
+    return pages
 
 
 def _process(root, ou: int, name: str, modules, news, files: dict, fetch_linked, pool, say, stamp: dict) -> dict:
@@ -364,6 +381,7 @@ def _process(root, ou: int, name: str, modules, news, files: dict, fetch_linked,
     pdfs = [(key, p) for key, p in files.items() if p.suffix.lower() == ".pdf"]
     marks = dict(zip((key for key, _ in pdfs), _marks_each(pool, [p for _, p in pdfs], "math pages", say)))
     for key, found in marks.items():  # hidden text is left out of search too (_hidden_text)
+        texts[key] = _with_scans(texts.get(key) or [], files[key], found)
         _without_hidden(texts.get(key), found.get("hidden", ()))
     index = {key: quote(p.relative_to(root).as_posix()) for key, p in files.items()}
     html, docs = _index_html(name, ou, modules, news, index, texts)
@@ -387,7 +405,7 @@ def _process(root, ou: int, name: str, modules, news, files: dict, fetch_linked,
     linked_marks = dict(zip(own_pdfs, _marks_each(pool, own_pdfs, "math pages of linked files", say)))
 
     def linked_text(dest):  # with its hidden text left out, as a topic's is
-        found = _search_pages(dest)
+        found = _with_scans(_search_pages(dest), dest, linked_marks.get(dest))
         _without_hidden(found, (linked_marks.get(dest) or {}).get("hidden", ()))
         return found
 

@@ -134,9 +134,10 @@ teachers actually handed me this term.
     text cannot name, so its symbols come out as stray letters, digits or
     punctuation (`L^8_{6!7$0}` for `L^Σ_{CPA−0}`). Look at that page before
     quoting or explaining any formula on it.
-  - A page headed `has no text layer` is a scan: its words are not read,
-    only its displayed formulas (as `$$…$$` lines), so look at the page for
-    the rest.
+  - A page headed `has no text layer, read by OCR` is a scan: its words and
+    its displayed formulas (as `$$…$$` lines) were read from its image by
+    models, which can misread a word or a symbol, and its figures are lost.
+    Look at the page before quoting it.
   - A page headed `hidden text left out` had sentences set at size 0, which
     no reader sees; they are not part of the page. Tell me the page had
     hidden text when you use it.

@@ -59,11 +59,13 @@ _missing = ""  # why _loaded could not have the model, for download._summary to 
 KEEP = 5000  # crops _read holds at most; it starts over past that
 
 
-def _fetch(name: str) -> None:
+def _fetch(name: str, folder: Path | None = None, files: dict | None = None) -> None:
+    """Download a model file into folder (MODELS) from files' (FILES) address, checked against its SHA-256."""
     import httpx
 
-    base, digest = FILES[name]
-    part = MODELS / (name + ".part")
+    folder, files = folder or MODELS, files or FILES
+    base, digest = files[name]
+    part = folder / (name + ".part")
     sha = hashlib.sha256()
     with httpx.stream("GET", base + name, follow_redirects=True, timeout=60) as r, part.open("wb") as f:
         r.raise_for_status()
@@ -73,7 +75,7 @@ def _fetch(name: str) -> None:
     if sha.hexdigest() != digest:
         part.unlink()
         raise RuntimeError(f"{name} from {base} is not the file dtumcp expects")
-    part.replace(MODELS / name)
+    part.replace(folder / name)
 
 
 def _loaded():

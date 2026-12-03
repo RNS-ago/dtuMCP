@@ -186,7 +186,7 @@ def test_summary():
         got = mod._summary([("12106", row, [])])
     finally:
         mod._missing = ""
-    assert "\n\n  ✗ Displayed formulas were not read" in got and "No module named 'onnxruntime'" in got \
+    assert "\n\n  ✗ Page images were not read" in got and "No module named 'onnxruntime'" in got \
         and "reprocess --force" in got, got
 
 
@@ -265,3 +265,16 @@ def test_stem():
     # A topic titled with its file's extension saves once as Lecture01.pdf, not Lecture01.pdf.pdf
     assert mod._stem("Lecture01.pdf", ".pdf") == "Lecture01" and mod._stem("Notes.PDF", ".pdf") == "Notes"
     assert mod._stem("Lecture01", ".pdf") == "Lecture01" and mod._stem(".pdf", ".pdf") == "pdf"
+
+
+def test_with_scans(tmp_path):
+    # A scanned page's search text is what was read off its image; pdftotext had nothing,
+    # and a PDF that is all scans had no pages of text at all
+    import json
+    pdf = tmp_path / "scan.pdf"
+    pdf.write_bytes(b"%PDF fake")
+    (tmp_path / ("scan.pdf" + mod.MATH_TEXT)).write_text(json.dumps(
+        {"size": pdf.stat().st_size, "pages": {"2": "Double edge cracks\n$$K_I=\\sigma$$", "3": "x"}}), encoding="utf-8")
+    assert mod._with_scans(["a", "", "c"], pdf, {"scanned": [2]}) == ["a", "Double edge cracks $$K_I=\\sigma$$", "c"]
+    assert mod._with_scans([], pdf, {"scanned": [2]}) == ["", "Double edge cracks $$K_I=\\sigma$$"]
+    assert mod._with_scans(["a"], pdf, {"images": [1]}) == ["a"] and mod._with_scans(["a"], pdf, None) == ["a"]
