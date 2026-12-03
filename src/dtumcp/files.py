@@ -17,7 +17,7 @@ from .app import BASE, DOWNLOADS, LE, LP
 from .text import TEXT_LIMIT, _html_text, _ooxml_text, _pdf_text, _sheet_text
 from .client import _paged
 from .courses import _topic_fetch
-from .pdfmath import MATH_NOTATION, _math_text, _numbered_pages, _page_marks, _save
+from .pdfmath import MATH_FIGURES, MATH_NOTATION, _from_tex, _math_text, _numbered_pages, _page_marks, _save
 
 
 def _blocks(result) -> list[dict]:
@@ -137,7 +137,8 @@ def _file_text(content: bytes, ctype: str, name: str, title, path: Path | None =
                 f"unreadable symbols (a font its text cannot name, so look at "
                 f"the page for those); "
                 f"a figure of level and upright lines alone (a grid, a "
-                f"table) is not marked.{MATH_NOTATION if rebuilt else ''}]"
+                f"table) is not marked.{MATH_NOTATION if rebuilt else ''}"
+                f"{MATH_FIGURES if rebuilt and '$$' in str(rebuilt) and not _from_tex(path) else ''}]"
                 f"\n\n{text}{cut}"
             )
         # Say why, or a missing pdftotext reads as a PDF made of images.
@@ -171,6 +172,16 @@ def _safe(name: str) -> str:
     # cannot be a file or folder there. Changed everywhere, so a course saves
     # under the same names on every system.
     return re.sub(r"^(CON|PRN|AUX|NUL|COM\d|LPT\d)(?=\.|$)", r"\1_", name, flags=re.I)
+
+
+def _stem(title: str, suffix: str) -> str:
+    """A topic's title as its file's name, less the file's extension when the
+    title ends in it too, as a teacher typing Lecture01.pdf gives: kept, the
+    file was saved as Lecture01.pdf.pdf."""
+    stem = _safe(title)
+    if suffix and len(stem) > len(suffix) and stem.lower().endswith(suffix.lower()):
+        stem = stem[:-len(suffix)].rstrip(" .,") or stem
+    return stem
 
 
 def _file_topics(modules, parents=()):
@@ -215,7 +226,7 @@ def _save_topic(client, ou: int, root: Path, parents: tuple, topic, own_id: bool
     # extension off the server's filename. Two runs then overwrite rather than
     # pile up copies. own_id adds the topic id, for a title another topic of
     # the unit shares, which would otherwise overwrite this one's file.
-    stem = _safe(topic.get("Title", "")) + (f" ({topic['TopicId']})" if own_id else "")
+    stem = _stem(topic.get("Title", ""), Path(name).suffix) + (f" ({topic['TopicId']})" if own_id else "")
     dest = root.joinpath(*parents, stem + Path(name).suffix)
     if problem := _store(dest, r.content):
         return None, f"{topic.get('Title', topic['TopicId'])}: {problem}"

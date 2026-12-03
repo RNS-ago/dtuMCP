@@ -286,6 +286,7 @@ What an agent can call. Each also runs from the [command line](#command-line).
 | `list_announcements(org_unit_id)` | Course announcements |
 | `get_announcement_attachment(org_unit_id, news_id, file_id, first_page=1, last_page=0, first_row=1, find="")` | A file attached to an announcement, read like `get_file` |
 | `search_courses(query, org_unit_id=0, limit=15, kind="")` | Where words occur in the downloaded courses, with the ids and page to read next. `kind` keeps to kinds of item (`"pdf"`, `"xlsx pptx"`, `"unit"`, `"announcement"`, `"linked"`, ...) |
+| `search_formulas(query, org_unit_id=0, limit=10)` | Displayed formulas in the downloaded PDFs like `query`, written in LaTeX, Unicode or plain words (`sigma_rr cos theta`), with the page to read next |
 | `calendar(days=7, org_unit_id=0)` | What is scheduled in the next `days` days |
 | `download_course(org_unit_id, force=False)` | The whole course saved for offline use, with an `index.html` to browse it; `force` (`-f`, `--force` on the command line) replaces its folder with a fresh copy, keeping the old one if the download fails |
 | `download_term(term="", force=False)` | Every course of a term saved the same way; the newest term if none is given |
@@ -386,7 +387,8 @@ What an agent can call. Each also runs from the [command line](#command-line).
 ### Offline copies
 
 `download_course` saves every file under `<course>/<unit>/` in the data folder,
-named after its topic so a rerun overwrites. Announcement attachments go in
+named after its topic so a rerun overwrites (a title that already ends in the
+file's extension, as `Lecture01.pdf`, does not get it twice). Announcement attachments go in
 `<course>/Announcements/`, and pictures and course files that pages link to go
 in `<course>/_linked/`, with the pages pointed at the copies. A page's text
 marks each link to a saved file as `[saved file: topic_id 7]` or
@@ -450,6 +452,14 @@ notifications.
 `_search.sqlite` in the data folder, with a row per PDF page. It updates
 itself before each search, and deleting it is safe: it rebuilds in about 0.8 s
 a course.
+
+`search_formulas` uses a table of its own in that index: every displayed formula
+read from a PDF page (the `$$…$$` of its `.math.json`), as the words of its
+symbols. `\sigma_{rr}`, `σ_rr` and `𝜎_{𝑟𝑟}` all become `sigma _ r r`, `\frac`
+and `/` are one, and what only sets the look (`\left`, `\mathrm`, spacing) goes.
+Formulas rank by those words and the pairs of them in a row, each weighed by how
+rare it is among the formulas (tf-idf, cosine), and those under half the best
+match's score are left out.
 
 Each word matches the start of a word, so `reduc` finds "reductions", and each
 part of a joined name, so `cycle` finds "HamiltonCycle" and `sat` finds

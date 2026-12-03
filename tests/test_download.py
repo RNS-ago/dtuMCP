@@ -120,6 +120,19 @@ def test_each():
     assert said == [("search text", 0, 0)], said
 
 
+def test_marks_each():
+    # PDFs' marks, counted by math page from 0 to their total, as each page is done
+    said, count, marks = [], mod._math_count, mod._page_marks
+    mod._math_count = lambda path: {"a": 2, "b": 0, "c": 1}[path]
+    mod._page_marks = lambda path, step: [step() for _ in range(mod._math_count(path))] and {"math": path} or {}
+    try:
+        got = mod._marks_each(types.SimpleNamespace(map=map), "abc", "math pages", lambda *a: said.append(a))
+    finally:
+        mod._math_count, mod._page_marks = count, marks
+    assert got == [{"math": "a"}, {}, {"math": "c"}], got
+    assert said == [("math pages", n, 3) for n in range(4)], said
+
+
 def test_status():
     # Parts are cut to the terminal's width by their text, not their colour codes,
     # and nothing is written when stderr is not a terminal.
@@ -167,6 +180,14 @@ def test_summary():
 
   Open /dl/index.html to see every course.""", got
     assert mod._summary([("02242", None, [("could not download", ["timed out"])])]).startswith("  ✗ 02242")
+    # The formula model that could not load says so, else math pages lose their $$ formulas silently
+    mod._missing = "ModuleNotFoundError: No module named 'onnxruntime'"
+    try:
+        got = mod._summary([("12106", row, [])])
+    finally:
+        mod._missing = ""
+    assert "\n\n  ✗ Displayed formulas were not read" in got and "No module named 'onnxruntime'" in got \
+        and "reprocess --force" in got, got
 
 
 def test_force():
@@ -238,3 +259,9 @@ def test_reprocess():
         raise AssertionError("a course with no copy should say so")
     except RuntimeError as e:
         assert "download_course" in str(e)
+
+
+def test_stem():
+    # A topic titled with its file's extension saves once as Lecture01.pdf, not Lecture01.pdf.pdf
+    assert mod._stem("Lecture01.pdf", ".pdf") == "Lecture01" and mod._stem("Notes.PDF", ".pdf") == "Notes"
+    assert mod._stem("Lecture01", ".pdf") == "Lecture01" and mod._stem(".pdf", ".pdf") == "pdf"

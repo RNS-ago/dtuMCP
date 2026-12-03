@@ -46,12 +46,17 @@ os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 DPI = 150  # as the benchmark's crops, and the page images dtumcp shows
 START, END, MAX_TOKENS = 1, 2, 512
 DETECT_SIZE, DETECT_SCORE, DETECT_OVERLAP = 768, 0.25, 0.45  # as Pix2Text and Ultralytics run it
+DETECT_NESTED = 0.8  # a box this much inside a larger one: the larger is left out
 DISPLAYED = 1  # the detector's classes: 0 a formula within a line of text, 1 one set apart
+LINE_GAP, LINE_HEIGHT = 8, 10  # pixels: blank rows that part two lines (a fraction's are fewer); the least a line is (_leftover)
 REACH = 12  # pixels a detector's box may grow to take in ink it cuts (_grown)
 FIGURE_SHARE = 0.1  # of a box that figure paths wholly inside it may cover (_on_figure)
 FIGURE_MIN = 10  # points across a figure path spans, at least, to count (_on_figure)
 _load_lock, _run_lock = threading.Lock(), threading.Lock()
 _model = None  # (encoder, decoder, tokenizer, detector) once loaded, False once it cannot be
+_read = {}  # what _recognise made of each crop, by its pixels (_cached)
+_missing = ""  # why _loaded could not have the model, for download._summary to say
+KEEP = 5000  # crops _read holds at most; it starts over past that
 
 
 def _fetch(name: str) -> None:
@@ -73,7 +78,7 @@ def _fetch(name: str) -> None:
 
 def _loaded():
     """The model, downloaded the first time; None when it is off or cannot be had."""
-    global _model
+    global _model, _missing
     with _load_lock:
         if _model is None:
             _model = False
@@ -95,7 +100,8 @@ def _loaded():
                 _model = (session("encoder_model.onnx"), session("decoder_model_merged.onnx"),
                           _decoder(json.loads((MODELS / "tokenizer.json").read_text(encoding="utf-8"))),
                           session("pix2text-mfd-1.5.onnx"))
-            except Exception:  # offline, or a broken file: the rebuild's text stands
+            except Exception as e:  # offline, a broken file or no onnxruntime: the rebuild's text stands
+                _missing = f"{type(e).__name__}: {e}"
                 return None
         return _model or None
 
@@ -144,15 +150,32 @@ def _recognise(image) -> str | None:
     return None
 
 
+def _cached(image) -> str | None:
+    """_recognise's reading of a crop, from _read when the same pixels were
+    read before in this process: the same slide in an annotated copy, an old
+    version or a solution beside its exercise (a tenth of the formulas on the
+    course pages). Starts over past KEEP crops, a long-running server's."""
+    key = hashlib.sha1(repr((image.mode, image.size)).encode() + image.tobytes()).digest()
+    if key not in _read:
+        if len(_read) >= KEEP:
+            _read.clear()
+        _read[key] = _recognise(image)
+    return _read[key]
+
+
 def _tidy(latex: str) -> str:
     """Pix2Text's LaTeX without the spaces between its tokens, but the one a
     command name needs before a letter (\\in A): a ^ { - 1 } is a^{-1}. A %
-    it reads as a calligraphic Y over a 0 (\\mathcal{Y}_{0}) is \\%."""
+    it reads as a calligraphic Y over a 0 (\\mathcal{Y}_{0}) is \\%. A boxed
+    formula it writes as \\fbox, which takes text, is \\boxed, which takes
+    math; \\hfill, layout that MathJax and KaTeX do not know, goes."""
     text = ""
     for token in re.findall(r"\\[A-Za-z]+|\\.|\S", latex, re.S):  # \  (a space it means) is a token too
         if token[0].isalpha() and re.search(r"\\[A-Za-z]+$", text):
             text += " "
         text += token
+    text = re.sub(r"\\fbox(?![A-Za-z])", lambda m: r"\boxed", text)
+    text = re.sub(r"\\hfill(?![A-Za-z]) ?", "", text)
     return re.sub(r"\{\\(?:mathcal|cal) Y\}_\{0\}|\\mathcal\{Y\}_\{0\}", lambda m: r"\%", text)
 
 
@@ -212,19 +235,60 @@ def _trimmed(image):
     box cut into: a band of ink at its top or bottom edge that also runs off
     its left or right edge, as a sentence wider than the formula does, and is
     not its tallest. A formula's own numerator or script, within its width,
-    stays. The crop as it was when there is none."""
+    stays. So does the tip of a descender that painting the line above
+    left (_reader): a band at most 2 rows high and over 4 blank rows from
+    the rest, which the model reads as an accent. The crop as it was when
+    there is none. With it, the part of the crop kept, as (left, top, right,
+    bottom) in its pixels."""
     ink, bands = _bands(image)
     if len(bands) < 2:
-        return image
+        return image, (0, 0, image.width, image.height)
     h, w = ink.shape
     tallest = max(len(b) for b in bands)
     wide = lambda b: (cols := ink[b[0]:b[-1] + 1].any(axis=0).nonzero()[0]).size and (cols[0] <= 1 or cols[-1] >= w - 2)
     top, bottom = 0, h
-    if bands[0][0] <= 1 and len(bands[0]) < tallest and wide(bands[0]):
+    if (bands[0][0] <= 1 and len(bands[0]) < tallest and wide(bands[0])
+            or len(bands[0]) <= 2 and bands[1][0] - bands[0][-1] > 5):
         top = bands[1][0] - 2
-    if bands[-1][-1] >= h - 2 and len(bands[-1]) < tallest and wide(bands[-1]):
+    if (bands[-1][-1] >= h - 2 and len(bands[-1]) < tallest and wide(bands[-1])
+            or len(bands[-1]) <= 2 and bands[-1][0] - bands[-2][-1] > 5):
         bottom = bands[-2][-1] + 3
-    return image.crop((0, top, w, bottom)) if (top, bottom) != (0, h) else image
+    return (image.crop((0, top, w, bottom)) if (top, bottom) != (0, h) else image), (0, top, w, bottom)
+
+
+def _numbered(image, whole: bool = True) -> tuple:
+    """A crop as (the formula, its equation number) when ink at its right
+    end stands apart, as a number set at the margin does: a piece narrower
+    than the crop is high, more than twice the crop's height of blank
+    columns from the rest. The model squeezes every crop to a square, so a
+    formula that wide loses its scripts (t_{N(t)} read as 0|t|). The
+    number comes cut to its ink with wide margins: cut tight, it is read
+    as a superscript, ^{(1)}; one the box cut through (whole false: ink
+    goes on past the crop's right edge) is None, as half a number reads as
+    anything. (crop, None) when there is no such piece."""
+    import numpy as np
+
+    ink, _ = _bands(image)
+    cols = np.flatnonzero(ink.any(axis=0))
+    if len(cols) < 2:
+        return image, None
+    gap = int(np.argmax(np.diff(cols)))
+    left, right = int(cols[gap]), int(cols[gap + 1])
+    if right - left <= 2 * image.height or cols[-1] - right >= image.height:
+        return image, None
+    if not whole:
+        return image.crop((0, 0, left + 6, image.height)), None
+    return image.crop((0, 0, left + 6, image.height)), _padded(image.crop((right - 6, 0, image.width, image.height)))
+
+
+def _padded(image):
+    """A small crop cut to its ink, with margins as wide as it is high at its
+    sides and half that above and below: the model reads a lone (1) cut
+    tight as a superscript, ^{(1)}."""
+    from PIL import ImageOps
+
+    image = (_cleaned(image) or (image,))[0]
+    return ImageOps.expand(image, (image.height, image.height // 2), fill=image.getpixel((0, 0)))
 
 
 def _cleaned(image):
@@ -233,7 +297,8 @@ def _cleaned(image):
     rest and shorter than its tallest, then cut to its ink with a small margin; None when nothing is left
     or nothing changes. The model reads nothing, or only spaces, off some
     crops with a stray fragment or wide blank margins that it reads right
-    without them."""
+    without them. With it, the part of the crop kept, as (left, top, right,
+    bottom) in its pixels, without the margin."""
     import numpy as np
     from PIL import ImageOps
 
@@ -251,7 +316,7 @@ def _cleaned(image):
     if box == (0, 0, image.width, image.height):
         return None
     background = tuple(int(v) for v in np.median(np.asarray(image.convert("RGB")).reshape(-1, 3)[np.flatnonzero(~ink.ravel())], axis=0))
-    return ImageOps.expand(image.convert("RGB").crop(box), 8, fill=background)
+    return ImageOps.expand(image.convert("RGB").crop(box), 8, fill=background), box
 
 
 def _detect(image) -> list:
@@ -259,7 +324,9 @@ def _detect(image) -> list:
     top, right, bottom) in its pixels, top to bottom: the image letterboxed
     to DETECT_SIZE on its long side, padded grey to a multiple of 32 as
     Ultralytics does; boxes it scores over DETECT_SCORE as displayed; of two
-    overlapping by more than DETECT_OVERLAP, the higher scored."""
+    overlapping by more than DETECT_OVERLAP, the higher scored; of a box
+    and those lying mostly (DETECT_NESTED) inside it, the ones inside, and
+    the lines of it they leave out (_leftover)."""
     import numpy as np
     from PIL import Image
 
@@ -284,7 +351,47 @@ def _detect(image) -> list:
             inter = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
             return inter / (area(a) + area(b) - inter)
         order = [i for i in order if overlap(boxes[i]) <= DETECT_OVERLAP]
-    return sorted(kept, key=lambda b: (b[1], b[0]))
+
+    def within(b, a):  # b mostly inside a, a larger box
+        inter = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+        return b is not a and area(b) <= area(a) and inter > DETECT_NESTED * area(b)
+    # A box around others reads them again, with whatever lies between and
+    # beside them (a table's labels, a figure): the ones inside are kept, and
+    # the lines of it above, between and below them are read each on its own
+    # (_leftover); beside them, it stays the page's text.
+    grey = np.asarray(image.convert("L"), dtype=np.int16)
+    boxes = []
+    for a in kept:
+        inside = [b for b in kept if within(b, a)]
+        boxes += _leftover(grey, a, inside) if inside else [a]
+    return sorted(boxes, key=lambda b: (b[1], b[0]))
+
+
+def _leftover(grey, box: tuple, inside: list) -> list:
+    """The lines of ink in a detector's box (pixels) on rows none of the boxes
+    inside it reach, nor come within REACH of (_grown would take them in),
+    as boxes the box's width: lines of a formula's ink a gap of LINE_GAP
+    rows or more apart."""
+    import numpy as np
+
+    x0, y0, x1, y1 = (round(v) for v in box)
+    rows = np.ones(max(0, y1 - y0), dtype=bool)
+    for b in inside:
+        rows[max(0, round(b[1]) - REACH - y0):max(0, round(b[3]) + REACH - y0)] = False
+    strip = grey[max(0, y0):y1, max(0, x0):x1]
+    if not strip.size:
+        return []
+    ink = (np.abs(strip - float(np.median(grey))) > 40).any(1) & rows[:len(strip)]
+    lines, start, last = [], None, None
+    for y in np.flatnonzero(ink):
+        if start is not None and y - last > LINE_GAP:
+            lines.append((start, last + 1))
+            start = None
+        start, last = y if start is None else start, y
+    if start is not None:
+        lines.append((start, last + 1))
+    top = max(0, y0)
+    return [(box[0], float(top + a), box[2], float(top + b)) for a, b in lines if b - a >= LINE_HEIGHT]
 
 
 def _grown(grey, box: tuple, background: float) -> tuple:
@@ -339,8 +446,9 @@ def _reader(pdf: Path, page: int, figures=()):
     as (box in points as (left, top, right, bottom), LaTeX): found by the
     detector on the page rendered at DPI, less those on a figure (_on_figure,
     figures being the page's figure paths' boxes in points), each box grown to its ink (_grown),
-    the words of sentences given (boxes in points) that reach outside the
-    detector's box painted out of it, and read, as cut and, when that gives nothing that holds together
+    the words of sentences given (boxes in points) that lie mostly above or
+    below the detector's box, as the line above a formula on a slide that
+    the box cuts into, painted out of it, and read, as cut and, when that gives nothing that holds together
     (_balanced), once more with its edges cleaned (_cleaned). A formula it
     cannot read is left out, so the rebuild's text stands there. Worked out
     once, when first asked; None when the model is off."""
@@ -357,10 +465,11 @@ def _reader(pdf: Path, page: int, figures=()):
         found = []
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                subprocess.run(["pdftoppm", "-r", str(DPI), "-f", str(page), "-l", str(page), "-png",
+                # PPM, not PNG: the same pixels, without the compression that took 85% of the time
+                subprocess.run(["pdftoppm", "-r", str(DPI), "-f", str(page), "-l", str(page),
                                 "-singlefile", str(pdf), str(Path(tmp) / "page")],
                                capture_output=True, check=True, timeout=60)
-                image = Image.open(Path(tmp) / "page.png").convert("RGB")
+                image = Image.open(Path(tmp) / "page.ppm").convert("RGB")
             grey = np.asarray(image.convert("L"), dtype=np.int16)
             background = float(np.median(grey))  # the page's: mostly paper
             for box in _detect(image):
@@ -372,17 +481,24 @@ def _reader(pdf: Path, page: int, figures=()):
                 draw = ImageDraw.Draw(crop)
                 for b in sentences:  # the middle of its height, where a line's ink is, in its median colour
                     b = [round(v * DPI / 72) for v in (b[0], b[1] + 0.1 * (b[3] - b[1]), b[2], b[3] - 0.1 * (b[3] - b[1]))]
-                    if box[0] - 2 <= b[0] and b[2] <= box[2] + 2 and box[1] - 2 <= b[1] and b[3] <= box[3] + 2:
-                        continue  # wholly inside the detector's box: the formula's own words, as EXECPROT or for
+                    if min(b[3], box[3]) - max(b[1], box[1]) >= 0.75 * (b[3] - b[1]):
+                        continue  # on the formula's own rows, however wide: its words, as for, and, an equation number
                     b = (max(0, b[0] - left), max(0, b[1] - top), min(crop.width, b[2] - left), min(crop.height, b[3] - top))
                     if b[0] < b[2] and b[1] < b[3]:
                         draw.rectangle(b, fill=tuple(round(v) for v in ImageStat.Stat(crop.crop(b)).median))
                 # As cut, less the lines of text it cut into, is best (the benchmark's 98 crops: 94%
                 # right, against 76% squared up); a crop it reads nothing sensible from gets one more
                 # go, its edges cleaned harder (_cleaned).
+                # the number goes on past the box when there is ink in the next 5 columns: a gap between glyphs is less
+                crop, number = _numbered(crop, not (np.abs(grey[y0:y1, x1:x1 + 5] - background) > 40).any())
                 for attempt in (_trimmed(crop), _cleaned(crop)):
-                    if attempt and (latex := _recognise(attempt)) and (latex := _balanced(_tidy(latex))):
-                        found.append((tuple(v * 72 / DPI for v in (x0, y0, x1, y1)), latex))
+                    if attempt and (latex := _cached(attempt[0])) and (latex := _balanced(_tidy(latex))):
+                        if number and (tag := _cached(number)) and (tag := _balanced(_tidy(tag))):
+                            latex += r"\qquad " + tag
+                        # the box of what was read: lines a try cut off stay the rebuild's, not this formula's
+                        a, b, c, d = attempt[1]
+                        kept = (max(x0, left + a), max(y0, top + b), min(x1, left + c), min(y1, top + d))
+                        found.append((tuple(v * 72 / DPI for v in kept), latex))
                         break
         except Exception:  # a page pdftoppm cannot render, or a model run that fails: what was read stands
             pass

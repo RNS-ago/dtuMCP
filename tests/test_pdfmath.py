@@ -40,6 +40,8 @@ def test_numbered_pages():
     # so a reader can ask get_pdf_pages for the page with the figure.
     got = "\n\n".join(mod._numbered_pages("\n  Title\n\fP = NP?\n\f\f"))
     assert got == "[Page 1]\n  Title\n\n[Page 2]\nP = NP?\n\n[Page 3]\n", repr(got)
+    # a page's own $$ is set apart: only a formula read off the image stands between $$ and $$
+    assert mod._numbered_pages("cost $$$ 5\f") == ["[Page 1]\ncost $ $ $ 5"]
 
 
 def test_page_marks_figures():

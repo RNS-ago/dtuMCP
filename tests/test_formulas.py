@@ -12,6 +12,9 @@ def test_tidy():
     # % as Pix2Text reads it, in each of its spellings
     for read in (r"1 2 . 6 { \mathcal Y } _ { 0 }", r"1 2 . 6 { { \cal Y } _ { 0 } }", r"1 2 . 6 \mathcal { Y } _ { 0 }"):
         assert mod._tidy(read).replace("{", "").replace("}", "") == r"12.6\%", mod._tidy(read)
+    # \fbox takes text, \boxed math; \hfill is layout MathJax does not know
+    assert mod._tidy(r"\fbox { \frac { a } { b } }") == r"\boxed{\frac{a}{b}}"
+    assert mod._tidy(r"\begin{matrix} { N = p \hfill } \\ \end{matrix}") == r"\begin{matrix}{N=p}\\\end{matrix}"
 
 
 def test_balanced():
@@ -35,22 +38,24 @@ def test_read_formulas():
     # (most of their runs' width inside its box, which comes in points: the
     # page is in pixels at zoom 1.5 here); a sentence it only touches stays,
     # and a formula covering no line, drawn rather than set in text, goes in
-    # where its top falls. Nothing found: the rebuild's text as it was.
+    # where its top falls, an equation number past its box after it.
+    # Nothing found: the rebuild's text as it was.
     def run(top, left, width, font, text):
         return f'<text top="{top}" left="{left}" width="{width}" height="16" font="{font}">{text}</text>'
     page = mod.ET.fromstring("<page number='1' width='900' height='1200'>" + "".join([
         run(100, 100, 300, 0, "Hence it is seen that"),
         run(140, 300, 60, 1, "x = y"),
+        run(140, 800, 30, 0, "(3)"),
         run(162, 300, 60, 1, "z = w"),
         run(200, 100, 600, 0, "which ends the proof, a sentence the box only touches the end of"),
-        run(300, 100, 300, 0, "More text"),
+        run(300, 100, 300, 0, "More text $$5"),  # the page's own $$, set apart
     ]) + "</page>")
     fonts = {"0": (18, "AB+CMR12"), "1": (18, "AB+CMMI12")}
     found = [((290 / 1.5, 135 / 1.5, 640 / 1.5, 203 / 1.5), r"\begin{gathered}x=y\\z=w\end{gathered}"),
              ((100 / 1.5, 240 / 1.5, 300 / 1.5, 280 / 1.5), r"\int f")]
     lines = [" ".join(line.split()) for line in mod._rebuild_page(page, fonts, [], 1.5, read=lambda sentences: found).splitlines()]
-    assert lines == ["Hence it is seen that", r"$$\begin{gathered}x=y\\z=w\end{gathered}$$",
-                     "which ends the proof, a sentence the box only touches the end of", r"$$\int f$$", "More text"], lines
+    assert lines == ["Hence it is seen that", r"$$\begin{gathered}x=y\\z=w\end{gathered}\qquad (3)$$",
+                     "which ends the proof, a sentence the box only touches the end of", r"$$\int f$$", "More text $ $5"], lines
     assert mod._rebuild_page(page, fonts, [], 1.5, read=lambda sentences: []) == mod._rebuild_page(page, fonts, [], 1.5)
 
 
@@ -58,11 +63,12 @@ def test_detect():
     # The detector's output, in the letterboxed image (768 on the long side:
     # a 1536 x 768 page halves), back in the page's pixels: displayed
     # formulas scored over 0.25, of two overlapping the higher scored; an
-    # inline one and a low-scored one left out.
+    # inline one and a low-scored one left out; a box around another, the
+    # one inside kept.
     import numpy as np
     from PIL import Image
     rows = [(100, 50, 40, 20, .1, .9), (101, 50, 40, 20, .1, .8), (300, 100, 50, 10, .9, .1), (500, 200, 20, 20, .05, .2),
-            (400, 300, 60, 20, .2, .7)]
+            (400, 300, 60, 20, .2, .7), (400, 300, 120, 80, .1, .95)]
 
     class Session:
         def run(self, names, feed):
@@ -71,6 +77,21 @@ def test_detect():
     mod._loaded = lambda: (None, None, None, Session())
     got = mod._detect(Image.new("RGB", (1536, 768), "white"))
     assert got == [(160.0, 80.0, 240.0, 120.0), (740.0, 580.0, 860.0, 620.0)], got
+
+
+def test_leftover():
+    # the lines of a box around another, above and below it, each a box; the
+    # rows of the one inside and REACH around it are left out
+    import numpy as np
+    grey = np.full((300, 200), 255, dtype=np.int16)
+    grey[20:40, 30:150] = 0     # a line above
+    grey[100:140, 30:150] = 0   # the formula inside
+    grey[150:155, 30:150] = 0   # a script of it, within REACH: its
+    grey[200:215, 30:90] = 0    # a line below, with a fraction's gap
+    grey[220:235, 30:90] = 0
+    grey[260:265, 30:90] = 0    # a speck, under LINE_HEIGHT
+    got = mod._leftover(grey, (10, 10, 190, 290), [(30, 100, 150, 140)])
+    assert got == [(10, 20.0, 190, 40.0), (10, 200.0, 190, 235.0)], got
 
 
 def test_grown():
@@ -124,8 +145,23 @@ def test_reader(tmp_path):
     assert read() is read()  # worked out once
     # nothing usable as cut: the second try, on the cleaned crop, is what counts
     seen.clear()
+    mod._read.clear()  # the same crops: read afresh, not from the cache
     mod._recognise = lambda image: seen.append(image.size) or ("\\ \\ \\" if len(seen) == 1 else "y")
-    assert mod._reader(pdf, 1)() == [(box, "y")] and len(seen) == 2, seen
+    # and its box is the ink it kept (100-180 pt across), not the detector's, as lines it cut off are not read
+    (cleaned, latex), = mod._reader(pdf, 1)()
+    assert latex == "y" and len(seen) == 2 and abs(cleaned[0] - 100) < 0.5 and abs(cleaned[2] - 180) < 0.5, (cleaned, seen)
+    # a sentence's line cut by the box's top is painted out (163-164.5 pt, a word 156-168 pt);
+    # a word on the formula's own rows stays, however far it reaches sideways
+    content = b"0 g 100 100 80 30 re f 100 134.5 80 1.5 re f"
+    stream = b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content)
+    pdf.write_bytes(bytes(out).replace(objects[3], stream).replace(b"startxref\n%d" % xref, b"startxref\n%d" % (xref + len(stream) - len(objects[3]))))
+    import numpy as np
+    crops = []
+    mod._detect = lambda image: [(200, 344, 380, 400)]
+    mod._read.clear()
+    mod._recognise = lambda image: crops.append(np.asarray(image.convert("L"))) or "y"
+    mod._reader(pdf, 1)([(100, 156, 180, 168), (40, 172, 180, 198)])
+    assert crops[0][:13].min() > 128 and crops[0][20:].min() < 50, (crops[0][:13].min(), crops[0][20:].min())
     # a figure path filling the detector's box (96-182 by 173-192 pt) makes it a figure, never read;
     # an arrow crossing it, reaching outside, does not
     mod._recognise = lambda image: "y"
@@ -133,6 +169,11 @@ def test_reader(tmp_path):
     assert len(mod._reader(pdf, 1, [(50, 100, 150, 190)])()) == 1
     # nor do symbols drawn as outlines, each smaller than a letter, however many
     assert len(mod._reader(pdf, 1, [(x, 175, x + 8, 183) for x in range(100, 180, 8)])()) == 1
+    # the same crop again, in another page's reader: read once, from the cache after
+    mod._read.clear()
+    calls = []
+    mod._recognise = lambda image: calls.append(1) or "z"
+    assert mod._reader(pdf, 1)() == mod._reader(pdf, 1)() and len(calls) == 1, calls
 
 
 def test_cleaned():
@@ -142,8 +183,8 @@ def test_cleaned():
     draw = ImageDraw.Draw(image)
     draw.rectangle((10, 0, 40, 5), fill="black")  # a fragment of the line above
     draw.rectangle((50, 30, 150, 70), fill="black")  # the formula
-    cleaned = mod._cleaned(image)
-    assert cleaned.size == (101 + 16, 41 + 16), cleaned.size
+    cleaned, kept = mod._cleaned(image)
+    assert cleaned.size == (101 + 16, 41 + 16) and kept == (50, 30, 151, 71), (cleaned.size, kept)
     assert mod._cleaned(Image.new("RGB", (50, 20), "white")) is None  # no ink
 
 
@@ -169,9 +210,33 @@ def test_trimmed():
     draw = ImageDraw.Draw(image)
     draw.rectangle((0, 0, 60, 6), fill="black")  # the sentence above, cut by the box
     draw.rectangle((40, 20, 160, 70), fill="black")  # the formula
-    assert mod._trimmed(image).size == (200, 80 - 18), mod._trimmed(image).size  # from 2 px above the formula
+    assert mod._trimmed(image)[1] == (0, 18, 200, 80) and mod._trimmed(image)[0].size == (200, 62)  # from 2 px above the formula
     numerator = Image.new("RGB", (200, 80), "white")
     draw = ImageDraw.Draw(numerator)
     draw.rectangle((90, 0, 110, 6), fill="black")  # its own numerator, cut at the top
     draw.rectangle((40, 20, 160, 70), fill="black")
-    assert mod._trimmed(numerator) is numerator
+    assert mod._trimmed(numerator) == (numerator, (0, 0, 200, 80))
+    # the tip of a descender left above the formula, 1 row high and 8 rows off it, goes too
+    tip = Image.new("RGB", (200, 80), "white")
+    draw = ImageDraw.Draw(tip)
+    draw.rectangle((50, 10, 54, 10), fill="black")
+    draw.rectangle((40, 20, 160, 70), fill="black")
+    assert mod._trimmed(tip)[1] == (0, 18, 200, 80), mod._trimmed(tip)[1]
+
+
+def test_numbered():
+    # an equation number at the margin, far right of a short formula, is cut off to be read alone;
+    # a formula's own wide gap before a long part is not
+    from PIL import Image, ImageDraw
+    image = Image.new("RGB", (900, 60), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((10, 10, 200, 50), fill="black")  # the formula
+    draw.rectangle((860, 20, 885, 40), fill="black")  # (1)
+    formula, number = mod._numbered(image)
+    assert formula.size == (206, 60) and number.size == (42 + 2 * 37, 37 + 2 * 18), (formula.size, number.size)  # tight, then margins
+    draw.rectangle((700, 10, 885, 50), fill="black")  # now a wide part, not a number
+    assert mod._numbered(image) == (image, None)
+    draw.rectangle((700, 10, 885, 50), fill="white")
+    draw.rectangle((860, 20, 885, 40), fill="black")
+    formula, number = mod._numbered(image, whole=False)  # a number the box cut through: left out
+    assert formula.size == (206, 60) and number is None, (formula.size, number)

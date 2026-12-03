@@ -20,7 +20,7 @@ from .courses import (
 )
 from .files import _file_text, _link_note, _linked_file, _safe, _saved_text
 from .download import _background, _code, _course, _download, _status, _summary
-from .search import _search_answer
+from .search import _formula_answer, _search_answer
 from .skills import TEXT
 from .video import _topic_parents, _video_link, _video_topic
 
@@ -341,6 +341,26 @@ def search_courses(query: str, org_unit_id: int | str = 0, limit: int = 15, kind
     Only downloaded courses are searched; download_course adds one.
     """
     return _search_answer(query, org_unit_id, limit, kind)[0]
+
+
+@_tool
+def search_formulas(query: str, org_unit_id: int | str = 0, limit: int = 10) -> str:
+    """Search the downloaded courses' displayed formulas for one like query:
+    the equations set apart on PDF pages, read from the page image. Use it
+    to find where an equation is stated or derived, when its symbols matter
+    more than the words around it (search_courses finds those).
+    query is the formula, or part of it, in LaTeX (\\sigma_{rr} =
+    -\\frac{2P\\cos\\theta}{\\pi r}), in Unicode (σ_rr = −2P cos θ/(πr)) or in
+    plain words for its symbols (sigma_rr cos theta): they read alike, as
+    do \\frac and /, \\le and ≤. Formulas alike in their symbols, and in
+    the order of them, come first, best first, each with how well it
+    matches (1 the same), its LaTeX, its PDF page and the ids get_file and
+    get_pdf_pages take. A rare symbol counts for more than a common one.
+    Formulas within a line of text are not here.
+    org_unit_id limits it to one course (an org unit id or a DTU course
+    number); left out, every downloaded course. limit is at most 50.
+    """
+    return _formula_answer(query, org_unit_id, limit)
 
 
 @_tool

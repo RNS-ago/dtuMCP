@@ -14,22 +14,23 @@ from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from itertools import count
+from pathlib import Path
 from urllib.parse import quote
 
 import anyio
 from mcp.server.mcpserver import Context
 
-from .app import DOWNLOADS, LE
+from .app import DOWNLOADS, LE, RUN
 from .client import _client, _get
 from .courses import _copy
-from .pdfmath import _original, _page_marks, _save, _tex_maps
+from .pdfmath import _math_count, _original, _page_marks, _save, _tex_maps
 from .files import (
     REFERENCE, _course_name, _d2l_file, _dedupe_linked, _file_topics, _relink, _safe,
-    _save_attachment, _save_linked, _save_topic,
+    _save_attachment, _save_linked, _save_topic, _stem,
 )
 from .index_page import _index_html, _search_entry, _search_pages, _write_landing
 from .search import _index, _sync_index
-from . import tasks
+from . import formulas, tasks
 
 
 def _course(ou: int, ctx: Context | None = None) -> dict:
@@ -153,7 +154,7 @@ def _code(name: str) -> str:
 
 def _summary(rows: list) -> str:
     """What the download tools end with: a row of counts per course, then
-    what went wrong, then where to browse. rows are _download's results;
+    what went wrong, formula reading that could not start too, then where to browse. rows are _download's results;
     a course that failed outright has None for counts."""
     width = max(len(code) for code, _, _ in rows)
     table = [" " * width + "".join(f"  {c}" for c in COLUMNS)]
@@ -167,6 +168,10 @@ def _summary(rows: list) -> str:
         for code, _, found in rows for head, details in found
         for line in [f"  ✗ {code}: {head}", *(f"      {d}" for d in details)]
     ]
+    if formulas._missing:  # silent otherwise: the math pages saved without their $$ formulas
+        problems.append(f"  ✗ Displayed formulas were not read, so math pages have no $$ formulas "
+                        f"({formulas._missing}). Fix that (a missing module: install dtumcp again, with "
+                        f"uv tool install --reinstall), then run {RUN} reprocess --force.")
     if problems:
         out += ["", *problems]
     out += ["", f"  Open {DOWNLOADS / 'index.html'} to see every course."]
@@ -212,6 +217,23 @@ def _each(pool, fn, items, phase: str, say) -> list:
         out.append(result)
         say(phase, len(out), len(items))
     return out
+
+
+def _marks_each(pool, paths: list, phase: str, say) -> list:
+    """_page_marks of each PDF, counted by math page as "phase 12/245": reading
+    their displayed formulas takes most of the time, and one long lecture
+    takes minutes. Their math pages are counted first (_math_count, pdftohtml
+    alone: well under a second for a course)."""
+    paths = list(paths)
+    total = sum(pool.map(_math_count, paths))
+    done, lock = [0], threading.Lock()
+
+    def step():
+        with lock:
+            done[0] += 1
+            say(phase, done[0], total)
+    say(phase, 0, total)
+    return list(pool.map(lambda path: _page_marks(path, step), paths))
 
 
 def _download(ou: int, prefix: str = "", report=lambda text: None, force: bool = False) -> tuple:
@@ -277,7 +299,7 @@ def _fetch_course(ou: int, prefix: str, report, force: bool = False) -> tuple:
     with _client() as c, ThreadPoolExecutor(max_workers=8) as pool:
         # Saved by title, so titles one unit shares (also once cut to length,
         # or differing only in case) get their topic ids too.
-        place = [tuple(p.lower() for p in parents) + (_safe(t.get("Title", "")).lower(),)
+        place = [tuple(p.lower() for p in parents) + (_stem(t.get("Title", ""), Path(t.get("Url") or "").suffix).lower(),)
                  for parents, t in jobs]
         shared = Counter(place)
         tasks = [partial(_save_topic, c, ou, root, *job, shared[at] > 1) for job, at in zip(jobs, place)]
@@ -323,7 +345,9 @@ def _fetch_course(ou: int, prefix: str, report, force: bool = False) -> tuple:
 # Which processing made a course's saved copy, kept in its record. Bump it
 # when a change alters what _process or _resave makes of the same files, so
 # dtumcp update reprocesses the courses an older version saved.
-PROCESSING = 2  # 2: displayed formulas read from the page image (formulas.py)
+PROCESSING = 5  # 2: displayed formulas read from the page image (formulas.py); 3: equation
+# numbers read apart, topic files no longer named Lecture01.pdf.pdf (_stem; a copy saved before keeps those names until download_course --force); 4: of nested formula boxes, the inner ones;
+# 5: a page's own $$ set apart, \fbox read as \boxed (pdfmath.DOLLARS, formulas._tidy)
 
 
 def _process(root, ou: int, name: str, modules, news, files: dict, fetch_linked, pool, say, stamp: dict) -> dict:
@@ -337,8 +361,7 @@ def _process(root, ou: int, name: str, modules, news, files: dict, fetch_linked,
     found = _each(pool, _search_pages, files.values(), "search text", say)
     texts = dict(zip(keys, found))
     pdfs = [(key, p) for key, p in files.items() if p.suffix.lower() == ".pdf"]
-    marks = dict(zip((key for key, _ in pdfs),
-                     _each(pool, lambda job: _page_marks(job[1]), pdfs, "figures and math", say)))
+    marks = dict(zip((key for key, _ in pdfs), _marks_each(pool, [p for _, p in pdfs], "math pages", say)))
     for key, found in marks.items():  # hidden text is left out of search too (_hidden_text)
         _without_hidden(texts.get(key), found.get("hidden", ()))
     index = {key: quote(p.relative_to(root).as_posix()) for key, p in files.items()}
@@ -360,8 +383,7 @@ def _process(root, ou: int, name: str, modules, news, files: dict, fetch_linked,
     # Linked PDFs get their marks now too, as topic PDFs do, so file_text
     # does not work them out again on every open (_stored_marks).
     own_pdfs = [d for d in own if d.suffix.lower() == ".pdf"]
-    linked_marks = dict(zip(own_pdfs, _each(pool, _page_marks, own_pdfs,
-                                            "figures and math of linked files", say)))
+    linked_marks = dict(zip(own_pdfs, _marks_each(pool, own_pdfs, "math pages of linked files", say)))
 
     def linked_text(dest):  # with its hidden text left out, as a topic's is
         found = _search_pages(dest)

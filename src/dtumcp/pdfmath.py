@@ -16,13 +16,18 @@ from .formulas import _reader
 from .text import PIECES, _pdf_text
 
 
+# $$ in a page's own text, as an unreadable font's glyphs can give, set apart ($ $), so
+# only a formula read from the page's image (_read_formulas) stands between $$ and $$
+DOLLARS = re.compile(r"\$(?=\$)")
+
+
 def _numbered_pages(text: str, marks: dict | None = None, rebuilt: dict | None = None) -> list[str]:
     """pdftotext's output, a page each, headed [Page n] and with what
     _page_marks found on it, as [Page n, has images, drawing, math, unreadable
     symbols]. pdftotext ends every page with a form feed, which says nothing to
     a reader. Only the last one goes: the ones before it may close blank pages,
     which still count."""
-    pages = text.removesuffix("\f").split("\f")
+    pages = [DOLLARS.sub("$ ", page) for page in text.removesuffix("\f").split("\f")]
     for n, page in (rebuilt or {}).items():  # math pages with their formulas written out
         if 0 < int(n) <= len(pages):
             pages[int(n) - 1] = page
@@ -60,21 +65,35 @@ def _poppler(*args, timeout: int = 120) -> str:
     return done.stdout if done.returncode == 0 else ""
 
 
-def _page_marks(path: Path) -> dict:
+def _page_marks(path: Path, step=lambda: None) -> dict:
     """What a PDF's pages hold that its text loses, as page numbers under
     images, drawing, math and symbols (text in a font with no usable character
     map, see _unmapped_fonts). Worked out when a course downloads and kept in
     its record, since the drawing pass takes seconds on a long PDF. A poppler
     tool that is missing leaves its kind out. The math pages' formulas are
     rebuilt on the way (_write_math_text), from the same poppler output.
-    None found when the analysis fails: one odd PDF must not fail a course."""
+    None found when the analysis fails: one odd PDF must not fail a course.
+    step() is called as each math page is done (_math_count counts them)."""
     try:
-        return _marks(path)
+        return _marks(path, step)
     except Exception:  # best effort: what is lost is page headings, not the file
         return {}
 
 
-def _marks(path: Path) -> dict:
+def _math_count(path: Path) -> int:
+    """How many math pages _page_marks will rebuild in a PDF, for its progress."""
+    try:
+        return len(_math_pages(_poppler("pdftohtml", "-enc", "UTF-8", "-xml", "-i", "-stdout", "-q", path))[0])
+    except Exception:  # as _page_marks: an odd PDF counts none
+        return 0
+
+
+def _from_tex(path: Path) -> bool:
+    """Whether TeX made the PDF, so formulas._on_figure can tell its figures from its formulas."""
+    return bool(re.search(r"^(Producer|Creator):.*(TeX|xdvipdfmx)", _poppler("pdfinfo", path), re.M))
+
+
+def _marks(path: Path, step=lambda: None) -> dict:
     xml = _poppler("pdftohtml", "-enc", "UTF-8", "-xml", "-i", "-stdout", "-q", path)
     math, pages = _math_pages(xml)
     with tempfile.TemporaryDirectory() as tmp:
@@ -85,10 +104,10 @@ def _marks(path: Path) -> dict:
     words = _word_boxes(_poppler("pdftotext", "-enc", "UTF-8", "-bbox", path, "-")) if math else []
     # Only TeX draws every formula as text: Word's and PowerPoint's, through Distiller,
     # can come out as outlines, which _on_figure would take for a figure.
-    if not re.search(r"^(Producer|Creator):.*(TeX|xdvipdfmx)", _poppler("pdfinfo", path), re.M):
+    if not _from_tex(path):
         figures = []
     try:
-        _write_math_text(path, xml, math, rules, width, delimiters, words, figures)
+        _write_math_text(path, xml, math, rules, width, delimiters, words, figures, step)
     except OSError:  # no rebuilt math beside the PDF; its marks still count
         pass
     try:
@@ -550,7 +569,12 @@ ACCENTS = (("¯", "̄"), ("˜", "̃"), ("ˆ", "̂"), ("˙", "̇"))
 MATH_TEXT = ".math.json"  # beside a PDF: its math pages' rebuilt text
 MATH_NOTATION = (" On pages with math, formulas are written out from their layout: x_{i} is a "
                  "subscript, x^{2} a superscript, (a)/(b) a fraction, ∑_{i=1}^{n} a sum with its limits. "
-                 "A displayed formula between $$ and $$ is LaTeX read from the page's image.")
+                 "A displayed formula between $$ and $$ is LaTeX read from the page's image by a model: "
+                 "usually right, but it can drop a term or misread a symbol, so look at the page before "
+                 "relying on a formula's exact form.")
+# with MATH_NOTATION, for a PDF TeX did not make (_from_tex): formulas._on_figure cannot tell its figures
+MATH_FIGURES = (" This PDF was not made with TeX (it is from PowerPoint, Word or the like), so a "
+                "diagram with labels, or a logo, can come out as a $$ formula too.")
 
 
 def _script(text: str, kind: str) -> str:
@@ -963,7 +987,7 @@ def _rebuild_page(page, fonts: dict, rules: list, scale: float, delimiters: list
         # space: on the sign it strikes it is ≠ or ∉.
         text = re.sub("̸\\s?(\\S)", lambda m: unicodedata.normalize("NFC", m.group(1) + "̸"), text)
         text = re.sub(r"√\(([^\s()])\)", r"√\1", text)  # one symbol needs no brackets: √W
-        out.append(text.rstrip())
+        out.append(DOLLARS.sub("$ ", text.rstrip()))
     if read:
         out = _read_formulas(lines, out, read(_sentences(lines, scale)), scale, column)
     return "\n".join(out)
@@ -987,6 +1011,9 @@ def _sentences(lines: list, scale: float) -> list:
     return boxes
 
 
+EQUATION_NUMBER = re.compile(r"\(\s*[A-Z]?\d+(?:\.\d+)*[a-z]?\s*\)")  # (7), (2.13), (A1), (3b)
+
+
 def _read_formulas(lines: list, out: list, found: list, scale: float, column: float) -> list:
     """_rebuild_page's lines of text (out, one for each of its lines) with
     each displayed formula found on the page's image (found: (box in points,
@@ -994,7 +1021,9 @@ def _read_formulas(lines: list, out: list, found: list, scale: float, column: fl
     those with most of their runs' width inside its box, a run inside when
     its middle is (lines are in pdftohtml's pixels, scale per point). A
     formula that covers no line, as one drawn rather than set in text, goes
-    in as a line of its own where its top falls."""
+    in as a line of its own where its top falls. An equation number the box
+    stops short of, as (7) at the page's right edge, goes after the formula,
+    as the reader puts one inside its box (formulas._numbered)."""
     out = [(line["mid"], text) for line, text in zip(lines, out)]
     boxes = [tuple(v * scale for v in box) for box, _ in found]
 
@@ -1007,6 +1036,10 @@ def _read_formulas(lines: list, out: list, found: list, scale: float, column: fl
     owner = [k if k is not None and share(line, boxes[k]) > 0.5 else None for line, k in zip(lines, owner)]
     for k, ((x0, y0, x1, y1), (_, latex)) in enumerate(zip(boxes, found)):
         covered = [i for i, o in enumerate(owner) if o == k]
+        numbers = [r["text"].strip() for i in covered for r in lines[i]["runs"]
+                   if (r["left"] + r["right"]) / 2 > x1 and EQUATION_NUMBER.fullmatch(r["text"].strip())]
+        if numbers and not re.search(r"\\(qquad|tag)\s*\{?\s*\([^()]*\)\s*\}?\s*$", latex):  # none read in the box
+            latex += r"\qquad " + numbers[0]
         text = " " * round(x0 / column) + f"$${latex}$$"
         if covered:
             for i in covered:
@@ -1028,13 +1061,14 @@ def _word_boxes(bbox: str) -> list:
 
 
 def _write_math_text(path: Path, xml: str, math: set, rules: list, width: float, delimiters: list = (),
-                     words: list = (), figures: list = ()) -> None:
+                     words: list = (), figures: list = (), step=lambda: None) -> None:
     """Rebuild the math pages of a PDF (_rebuild_page) and keep them in a file
     beside it, for _numbered_pages. A page whose rebuild has fewer letters
     than pdftotext's text is left out: pdftohtml skips text it cannot place,
     such as a scan's hidden OCR layer. The file holds the PDF's size, so a
     PDF downloaded again without it is not read with stale pages. words are
-    _word_boxes's, figures _drawing_pages's figure boxes."""
+    _word_boxes's, figures _drawing_pages's figure boxes; step() is called
+    after each math page."""
     side = path.with_name(path.name + MATH_TEXT)
     pages = {}
     try:
@@ -1053,19 +1087,21 @@ def _write_math_text(path: Path, xml: str, math: set, rules: list, width: float,
         letters = lambda text: Counter(c for c in text.replace("↦", "7") if c.isalnum() and not 0x1D400 <= ord(c) <= 0x1D7FF)
         for page in root.findall("page"):
             n = int(page.get("number"))
-            if n not in math or n > len(rules) or n > len(plain):
+            if n not in math:
                 continue
-            scale = int(page.get("width") or 0) / width
-            points, boxes = words[n - 1] if n <= len(words) else (0.0, [])
-            px = int(page.get("width") or 0) / points if points else 0
-            rebuild = lambda read=None: _rebuild_page(
-                page, fonts, rules[n - 1], scale, delimiters[n - 1] if n <= len(delimiters) else (),
-                [(x0 * px, y0 * px, x1 * px, y1 * px, t) for x0, y0, x1, y1, t in boxes], read)
-            text = rebuild()
-            # the letters are counted before the displayed formulas are read: \sigma has no σ
-            if text and sum((letters(plain[n - 1]) - letters(text)).values()) < 2:
-                read = _reader(path, n, figures[n - 1] if n <= len(figures) else ())
-                pages[str(n)] = rebuild(read) if read else text
+            if n <= len(rules) and n <= len(plain):
+                scale = int(page.get("width") or 0) / width
+                points, boxes = words[n - 1] if n <= len(words) else (0.0, [])
+                px = int(page.get("width") or 0) / points if points else 0
+                rebuild = lambda read=None: _rebuild_page(
+                    page, fonts, rules[n - 1], scale, delimiters[n - 1] if n <= len(delimiters) else (),
+                    [(x0 * px, y0 * px, x1 * px, y1 * px, t) for x0, y0, x1, y1, t in boxes], read)
+                text = rebuild()
+                # the letters are counted before the displayed formulas are read: \sigma has no σ
+                if text and sum((letters(plain[n - 1]) - letters(text)).values()) < 2:
+                    read = _reader(path, n, figures[n - 1] if n <= len(figures) else ())
+                    pages[str(n)] = rebuild(read) if read else text
+            step()
     if pages:
         side.write_text(json.dumps({"size": path.stat().st_size, "pages": pages}, ensure_ascii=False), encoding="utf-8")
     else:

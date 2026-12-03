@@ -26,7 +26,7 @@ from .search import _kind_list, _search, _search_answer
 from .tools import (
     calendar, course_contents, course_tab, download_course, download_term, download_video,
     get_announcement_attachment, get_file, get_pdf_pages, list_announcements, list_assignments,
-    list_courses, search_courses, unit_info, video_link,
+    list_courses, search_courses, search_formulas, unit_info, video_link,
 )
 
 
@@ -305,6 +305,7 @@ COMMANDS = {
         list_announcements,
         get_announcement_attachment,
         search_courses,
+        search_formulas,
         calendar,
         download_course,
         download_term,

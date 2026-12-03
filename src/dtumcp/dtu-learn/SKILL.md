@@ -117,6 +117,11 @@ teachers actually handed me this term.
     `∑_{i=1}^{n}` a sum with its limits. Matrices, cases and aligned
     equations come out only roughly, so look at those pages when their layout
     matters.
+  - A line `$$…$$` is a displayed formula read from the page image by a
+    model, in LaTeX: usually right, but it can drop a term or misread a
+    symbol, so look at the page before relying on a formula's exact form.
+    In a PDF from PowerPoint, Word or the like (`get_file` says so), a
+    diagram with labels, or a logo, can come out as a `$$` formula too.
   - To tell which pages to look at: a page's heading says what its text
     lost, as `[Page n, has images, drawing, math]`. In a mathematical text
     most pages have math, so look at those only when the exact notation
@@ -189,6 +194,15 @@ teachers actually handed me this term.
   `org_unit_id` to keep to one course. Courses use their own terms and
   abbreviations: when a search comes back thin, try those, or fewer words.
   Only saved courses are searched.
+- `search_formulas(query, org_unit_id, limit)` — finds a displayed formula
+  (an equation set apart on a PDF page, read from the page image) like
+  `query`, written in LaTeX (`\sigma_{rr} = -\frac{2P\cos\theta}{\pi r}`),
+  Unicode (`σ_rr = −2P cos θ/(πr)`) or plain words for its symbols
+  (`sigma_rr cos theta`). Use it when you know an equation and want where
+  the course states or derives it; `search_courses` finds the words around
+  it. Each match gives how close it is (1 the same), its LaTeX, its page and
+  the ids `get_file` and `get_pdf_pages` take. Formulas within a line of text
+  are not in it.
 - `list_assignments(org_unit_id)` — assignment folders with due and closing dates.
 - `list_announcements(org_unit_id)` — course announcements, newest first,
   each headed by its id and followed by `Attachment [file_id]` lines for any

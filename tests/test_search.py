@@ -135,3 +135,34 @@ def test_index_records():
         entry = mod._search_entry("Week 1", "#u5", "unit", ["quokka"])
         (root / "_search.js").write_text(f"window.SEARCH = {json.dumps([entry])};\n")
         assert mod.search_courses("quokka").startswith("1 match:")  # the record unchanged
+
+
+def test_search_formulas():
+    # A formula's words read alike from LaTeX, Unicode and plain words
+    words = lambda text: " ".join(mod._math_words(text))
+    assert words(r"\sigma_{rr} \le \frac{a}{b}") == "sigma _ r r leq / a b", words(r"\sigma_{rr} \le \frac{a}{b}")
+    assert words("𝜎_{𝑟𝑟} ≤ (𝑎)/(𝑏)") == "sigma _ r r leq a / b" and words("sigma_rr") == "sigma _ r r"
+    assert words(r"\left(\mathrm{max}\,x\right)\begin{array}{ll}y\end{array}") == "max x y"
+    assert words("cos𝜃 Av") == "cos theta a v"
+    # and the displayed formulas of a saved PDF's rebuilt pages are found by them, best first
+    with tempfile.TemporaryDirectory() as tmp:
+        mod.DOWNLOADS = Path(tmp)
+        root = Path(tmp, "41526 Fracture")
+        root.mkdir()
+        (root / "_course-326212.json").write_text(json.dumps({
+            "ou": 326212, "name": "41526 Fracture Mechanics", "saved": "x", "news": [], "linked": {},
+            "modules": [{"ModuleId": 5, "Title": "Week 1", "Topics": [{"TopicId": 11, "Title": "Flamant"}]}],
+            "files": {"11": "flamant.pdf"}}))
+        (root / "flamant.pdf").write_bytes(b"%PDF-1.4 stand-in")
+        (root / "flamant.pdf.math.json").write_text(json.dumps({"size": 17, "pages": {
+            "2": "Text\n$$\\sigma_{rr}=-\\frac{2P\\cos\\theta}{\\pi r}$$\nmore\n$$x=1$$",
+            "3": "$$\\sigma_{\\theta\\theta}=0$$"}}))
+        (root / "_search.js").write_text("window.SEARCH = %s;\n" % json.dumps(
+            [mod._search_entry("Flamant", "flamant.pdf", "PDF", ["a", "b", "c"], "Week 1")]))
+        got = mod.search_formulas("σ_rr = −2P cos θ/(π r)", 41526)
+        # the one it is; one sharing only sigma and = is too far behind to show
+        assert got.startswith("1 formula like it") and "[1] $$\\sigma_{rr}" in got and "page 2" in got, got
+        assert "org_unit_id 326212, topic_id 11" in got
+        got = mod.search_formulas("\\sigma", 41526)
+        assert got.startswith("2 formulas like it") and "page 3" in got, got
+        assert mod.search_formulas("zeta", 41526).startswith("No formula like")

@@ -201,6 +201,10 @@ const TOOL_CARDS = {
 		const scope = input?.org_unit_id ? courseOf(w, input) : "your courses";
 		return [`Searching ${scope} for “${input?.query ?? ""}”`, `Searched ${scope} for “${input?.query ?? ""}”`];
 	},
+	dtu_search_formulas: (input, w) => {
+		const scope = input?.org_unit_id ? courseOf(w, input) : "your courses";
+		return [`Searching ${scope} for the formula “${input?.query ?? ""}”`, `Searched ${scope} for the formula “${input?.query ?? ""}”`];
+	},
 	dtu_get_file: (input, w) => [`Reading ${quoted(w, "a file")}`, `Read ${quoted(w, "a file")}`, { topic: input?.topic_id }],
 	dtu_get_pdf_pages: (input, w) => [`Looking at ${pagesOf(input)} of ${quoted(w, "a PDF")}`, `Looked at ${pagesOf(input)} of ${quoted(w, "a PDF")}`, { topic: input?.topic_id, page: Number(input?.first_page) || 1 }],
 	dtu_unit_info: (input, w) => [`Reading the unit ${quoted(w, "")}`, `Read the unit ${quoted(w, "")}`, { unit: input?.unit_id }],

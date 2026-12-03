@@ -4,6 +4,7 @@ import json
 from collections import Counter
 import re
 import sqlite3
+import unicodedata
 from contextlib import closing
 from functools import partial
 from itertools import count
@@ -13,6 +14,7 @@ from urllib.parse import unquote
 from .app import DOWNLOADS
 from .client import _number
 from .courses import _copies
+from .pdfmath import _math_text
 
 
 # Course search: one SQLite full-text (FTS5) index over every saved course,
@@ -21,11 +23,16 @@ from .courses import _copies
 # offline pages go on searching by themselves, and brought up to date before
 # every search: a course whose record changed since it was indexed is indexed
 # again, and one whose folder is gone is dropped.
-INDEX_VERSION = 3
+INDEX_VERSION = 4
 INDEX_SCHEMA = (
     "DROP TABLE IF EXISTS courses",
     "DROP TABLE IF EXISTS docs",
     "DROP TABLE IF EXISTS pages",
+    "DROP TABLE IF EXISTS formulas",
+    # The displayed formulas read from PDF pages (formulas.py, kept in each
+    # PDF's .math.json), each with its words (_math_words), for search_formulas.
+    "CREATE TABLE formulas (doc INTEGER, page INTEGER, latex TEXT, words TEXT)",
+    "CREATE INDEX formulas_doc ON formulas (doc)",
     "CREATE TABLE courses (ou INTEGER PRIMARY KEY, name TEXT, folder TEXT, mtime REAL)",
     "CREATE TABLE docs (id INTEGER PRIMARY KEY, ou INTEGER, title TEXT, place TEXT, kind TEXT,"
     " target TEXT, broken INTEGER, pages INTEGER)",
@@ -103,6 +110,7 @@ def _index() -> sqlite3.Connection:
 
 def _drop_course(db: sqlite3.Connection, ou: int) -> None:
     db.execute("DELETE FROM pages WHERE doc IN (SELECT id FROM docs WHERE ou = ?)", (ou,))
+    db.execute("DELETE FROM formulas WHERE doc IN (SELECT id FROM docs WHERE ou = ?)", (ou,))
     db.execute("DELETE FROM docs WHERE ou = ?", (ou,))
     db.execute("DELETE FROM courses WHERE ou = ?", (ou,))
 
@@ -127,6 +135,8 @@ def _index_course(db: sqlite3.Connection, ou: int, record: Path, mtime: float) -
                 "INSERT INTO docs (ou, title, place, kind, target, broken, pages) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (ou, e["title"], e["where"], e["kind"], json.dumps(e["target"]), e["broken"], len(starts)),
             ).lastrowid
+            for page, latex in _formulas_of(copy, e["target"]):
+                db.execute("INSERT INTO formulas VALUES (?, ?, ?, ?)", (doc, page, latex, " ".join(_math_words(latex))))
             text = e["text"]
             for n, (a, b) in enumerate(zip(starts, [*starts[1:], len(text)]), 1):
                 body = text[a:b].strip()
@@ -320,17 +330,135 @@ def _search(query, only: int = 0, limit: int = 15, partial: bool = True, hide_br
             "kinds": dict(counts.most_common())}
 
 
-def _search_answer(query, org_unit_id: int | str = 0, limit: int = 15,
-                   kind: str | list[str] = "") -> tuple[str, dict]:
-    """search_courses' text, and the search it shows, for the plugin's tool card."""
+FORMULA = re.compile(r"\$\$(.+?)\$\$")  # a displayed formula read from the page image, in a rebuilt page
+
+
+def _formulas_of(copy: dict, target: dict) -> list[tuple[int, str]]:
+    """The displayed formulas read from a saved PDF's pages, as (page, LaTeX),
+    for the search entry pointing at it; none for anything else."""
+    key = target.get("topic", target.get("attachment"))
+    saved = (copy.get("files") or {}).get(str(key)) if key is not None else target.get("linked")
+    if not saved or not saved.lower().endswith(".pdf"):
+        return []
+    pages = _math_text(copy["root"] / saved)
+    return [(int(n), latex) for n, text in sorted(pages.items(), key=lambda p: int(p[0]))
+            for latex in FORMULA.findall(text)]
+
+
+# What a formula's words are made of (_math_words): Greek letters by name,
+# signs by their LaTeX command's, LaTeX's commands by the same names, so that
+# \sigma_{rr}, σ_rr and 𝜎_{𝑟𝑟} read alike.
+SIGNS = {
+    "∑": "sum", "∏": "prod", "∫": "int", "∮": "oint", "∂": "partial", "∇": "nabla", "∞": "infty", "√": "sqrt",
+    "≤": "leq", "⩽": "leq", "≥": "geq", "⩾": "geq", "≠": "neq", "≈": "approx", "≡": "equiv", "∼": "sim",
+    "→": "to", "⟶": "to", "←": "gets", "⟵": "gets", "↦": "mapsto", "⇒": "implies", "⟹": "implies",
+    "⇔": "iff", "⟺": "iff", "↔": "iff", "∈": "in", "∉": "notin", "⊂": "subset", "⊆": "subseteq",
+    "⊑": "sqsubseteq", "∪": "cup", "∩": "cap", "∅": "emptyset", "∀": "forall", "∃": "exists", "¬": "neg",
+    "∧": "wedge", "∨": "vee", "⊕": "oplus", "⊗": "otimes", "×": "times", "⋅": "cdot", "·": "cdot",
+    "∙": "cdot", "±": "pm", "∓": "mp", "∆": "delta", "−": "-", "′": "prime", "∗": "*", "⟨": "langle",
+    "⟩": "rangle", "⊥": "bot", "⊤": "top", "⌊": "lfloor", "⌋": "rfloor", "⌈": "lceil", "⌉": "rceil",
+    "∥": "parallel", "ℓ": "ell", "ℏ": "hbar", "≪": "ll", "≫": "gg", "∝": "propto", "…": "dots", "'": "prime",
+}
+SAME = {  # LaTeX commands written more than one way
+    "rightarrow": "to", "longrightarrow": "to", "leftarrow": "gets", "longleftarrow": "gets",
+    "Rightarrow": "implies", "Longrightarrow": "implies", "Leftrightarrow": "iff", "Longleftrightarrow": "iff",
+    "leftrightarrow": "iff", "le": "leq", "ge": "geq", "ne": "neq", "varepsilon": "epsilon", "varphi": "phi",
+    "vartheta": "theta", "varrho": "rho", "varpi": "pi", "varsigma": "sigma", "cfrac": "/", "dfrac": "/",
+    "tfrac": "/", "frac": "/", "bigoplus": "oplus", "bigotimes": "otimes", "bigcup": "cup", "bigcap": "cap", "ast": "*",
+    "mid": "|", "vert": "|", "lvert": "|", "rvert": "|", "cdots": "dots", "ldots": "dots", "vdots": "dots",
+}
+LAYOUT = set((  # LaTeX commands that set how a formula looks, not what it says: left out
+    "left right middle big bigl bigr Big Bigl Bigr bigg biggl biggr Bigg Biggl Biggr mathrm mathbf mathit "
+    "mathsf mathtt mathcal mathbb mathfrak mathscr boldsymbol bm text textit textbf textrm textsf texttt "
+    "operatorname displaystyle textstyle scriptstyle scriptscriptstyle quad qquad hspace vspace kern mathord "
+    "mathop mathrel mathbin limits nolimits hline phantom vphantom hphantom nulldelimiterspace label tag "
+    "stackrel overset underset substack underbrace overbrace emph mbox hbox boxed lbrace rbrace colon"
+).split())
+GREEK = {c: unicodedata.name(c).split()[-1].lower() for c in map(chr, range(0x391, 0x3CA)) if unicodedata.name(c, "")}
+GREEK |= {"ϕ": "phi", "ϑ": "theta", "ϵ": "epsilon", "ϱ": "rho", "ϖ": "pi", "ς": "sigma"}
+# Words a formula spells out that stay whole; any other run of letters is
+# single letters, as in Av, x_{ij} or a variable's name read off a slide.
+MATH_NAMES = set(GREEK.values()) | set(SIGNS.values()) | set(SAME.values()) | set(
+    "sin cos tan cot sinh cosh tanh arcsin arccos arctan exp log ln max min sup inf lim det gcd mod sqrt "
+    "prime".split())
+
+
+def _math_words(text: str) -> list[str]:
+    """A formula, in LaTeX, Unicode or plain words, as the words search_formulas
+    matches: σ_rr, \\sigma_{rr} and 𝜎_{𝑟𝑟} all give sigma _ r r. Letters run
+    together are single letters but for the names in MATH_NAMES; signs and
+    commands go by their LaTeX names (SIGNS, SAME); what only sets the look
+    (LAYOUT, braces, brackets, spacing) is left out."""
+    text = unicodedata.normalize("NFKC", text)  # 𝜎 σ, ℤ Z, ² 2
+    text = re.sub(r"\\(begin|end)\{[^}]*\}(\{[lcr|]*\})?", " ", text)
+    words = []
+    for m in re.finditer(r"\\([A-Za-z]+)\*?|\\.|[^\W\d_]+|\d+(?:\.\d+)?|\S", text):
+        token = m[0]
+        if m[1]:
+            if m[1] not in LAYOUT:
+                words.append(SAME.get(m[1], m[1]).lower())
+        elif token.startswith("\\"):
+            if token == "\\%":
+                words.append("%")
+        elif token.isdigit() or token[0].isdigit():
+            words.append(token)
+        elif token.isalpha() and not (token in GREEK or token in SIGNS):
+            # each name in it whole, longest first (cos in cosθ, sin before in), else letter by letter
+            run, at = [GREEK.get(c, c).lower() for c in token], 0
+            while at < len(run):
+                size = next((n for n in range(min(6, len(run) - at), 1, -1) if "".join(run[at:at + n]) in MATH_NAMES), 1)
+                words.append("".join(run[at:at + size]))
+                at += size
+        elif token in GREEK:
+            words.append(GREEK[token])
+        elif token in SIGNS:
+            words += SIGNS[token].split()
+        elif token in "=+-/^_<>|*!%":
+            words.append(token)
+    return words
+
+
+def _formula_search(query: str, only: int = 0, limit: int = 10) -> tuple[int, list]:
+    """The formulas read from the saved courses' PDFs most like query, best
+    first, as (how many matched, [(match, ou, course, title, kind, where,
+    target, page, LaTeX)]). Alike by their words and pairs of words in a
+    row (_math_words), each weighed by how rare it is among the formulas
+    searched (tf-idf, cosine): a rare symbol or a whole sequence counts for
+    more than an = sign."""
+    import math
+
+    def features(words):
+        return Counter(words) + Counter(f"{a} {b}" for a, b in zip(words, words[1:]))
+    asked = features(_math_words(query))
+    if not asked:
+        return 0, []
     with closing(_index()) as db:
         _sync_index(db)
-        names = dict(db.execute("SELECT ou, name FROM courses ORDER BY folder"))
-        known = set().union(*(_kinds(*row) for row in db.execute("SELECT kind, title, target FROM docs")))
-    kinds = _kind_list(kind)
-    if kinds - known and names:
-        raise RuntimeError(f"No item in the downloaded courses is of kind {', '.join(sorted(kinds - known))}. "
-                           f"The kinds there are: {', '.join(sorted(known))}.")
+        db.execute("BEGIN")
+        rows = db.execute(
+            "SELECT f.page, f.latex, f.words, d.ou, c.name, d.title, d.kind, d.place, d.target FROM formulas f "
+            "JOIN docs d ON d.id = f.doc JOIN courses c ON c.ou = d.ou" + " WHERE d.ou = ?" * bool(only),
+            (only,) if only else ()).fetchall()
+    found = [features(row[2].split()) for row in rows]
+    seen = Counter(f for got in found for f in got)
+    weight = {f: math.log((len(rows) + 1) / (seen[f] + 1)) + 1 for f in asked}
+    norm = math.sqrt(sum((n * weight[f]) ** 2 for f, n in asked.items()))
+    scored = []
+    for row, got in zip(rows, found):
+        dot = sum(n * weight[f] * got[f] * weight[f] for f, n in asked.items() if f in got)
+        if dot:
+            size = math.sqrt(sum((n * (math.log((len(rows) + 1) / (seen[f] + 1)) + 1)) ** 2 for f, n in got.items()))
+            scored.append((dot / (norm * size), row))
+    scored.sort(key=lambda s: -s[0])
+    best = scored[0][0] if scored else 0
+    scored = [s for s in scored if s[0] >= 0.5 * best]  # the near misses of a good match say nothing
+    return len(scored), [(round(score, 2), ou, name, title, kind, place, json.loads(target), page, latex)
+                         for score, (page, latex, _, ou, name, title, kind, place, target) in scored[:limit]]
+
+
+def _course_scope(names: dict, org_unit_id) -> int:
+    """The org unit id a search keeps to, from an org unit id or a DTU course
+    number matched to the saved courses (names: {ou: name}); 0 for all."""
     only = org_unit_id = _number(org_unit_id or 0)
     if 0 < org_unit_id <= 99999:
         # A course number, as _resolve tells them apart, matched to the saved courses.
@@ -342,6 +470,53 @@ def _search_answer(query, org_unit_id: int | str = 0, limit: int = 15,
                 "Pass the org unit id." if matches else
                 f"Course {code} is not downloaded. Run list_courses and download_course.")
         only = matches[0]
+    return only
+
+
+def _ids(ou: int, target: dict) -> str:
+    """What get_file and the others take to open a search hit's item."""
+    (kind, key), = target.items()
+    return {
+        "topic": f"org_unit_id {ou}, topic_id {key}",
+        "unit": f"org_unit_id {ou}, unit_id {key} (unit_info)",
+        "attachment": f"org_unit_id {ou}, announcement attachment "
+                      f"{str(key).replace('/', ', file ')} (get_announcement_attachment)",
+        "news": f"org_unit_id {ou}, announcement {key} (list_announcements)",
+    }.get(kind, f'org_unit_id {ou}, linked="{key}" (a file the course\'s pages link to: get_file)')
+
+
+def _formula_answer(query: str, org_unit_id: int | str = 0, limit: int = 10) -> str:
+    """search_formulas' text."""
+    with closing(_index()) as db:
+        _sync_index(db)
+        names = dict(db.execute("SELECT ou, name FROM courses ORDER BY folder"))
+    if not names:
+        return "No course is downloaded yet, so there is nothing to search. download_course saves one."
+    only = _course_scope(names, org_unit_id)
+    total, hits = _formula_search(query, only, min(50, max(1, limit)))
+    if not total:
+        return (f'No formula like "{query}" in {f"course {only}" if only else "the downloaded courses"}. '
+                "Only displayed formulas read from PDF pages are here: search_courses finds the words around one.")
+    shown = f"; the best {len(hits)} shown" if total > len(hits) else ""
+    lines = [f"{total} formula{'' if total == 1 else 's'} like it, best first{shown}:"]
+    for i, (score, ou, name, title, kind, place, target, page, latex) in enumerate(hits, 1):
+        lines += ["", f"[{i}] $${latex}$$", f"    {title} ({kind}, page {page}) · match {score}",
+                  f"    {' › '.join(filter(None, (name, place)))}", f"    {_ids(ou, target)}"]
+    return "\n".join(lines)
+
+
+def _search_answer(query, org_unit_id: int | str = 0, limit: int = 15,
+                   kind: str | list[str] = "") -> tuple[str, dict]:
+    """search_courses' text, and the search it shows, for the plugin's tool card."""
+    with closing(_index()) as db:
+        _sync_index(db)
+        names = dict(db.execute("SELECT ou, name FROM courses ORDER BY folder"))
+        known = set().union(*(_kinds(*row) for row in db.execute("SELECT kind, title, target FROM docs")))
+    kinds = _kind_list(kind)
+    if kinds - known and names:
+        raise RuntimeError(f"No item in the downloaded courses is of kind {', '.join(sorted(kinds - known))}. "
+                           f"The kinds there are: {', '.join(sorted(known))}.")
+    only = _course_scope(names, org_unit_id)
     found = _search(query, only, min(50, max(1, limit)), kinds=kinds)
     total, hits, complete = found["total"], found["hits"], found["complete"]
     if not total:
@@ -361,15 +536,7 @@ def _search_answer(query, org_unit_id: int | str = 0, limit: int = 15,
         lines = [f'Nothing has every word of "{query}". These have the most of them, each saying '
                  f"which it lacks; try the course's own words for those{shown}:"]
     for i, hit in enumerate(hits, 1):
-        (kind, key), = hit["target"].items()
-        ou = hit["ou"]
-        ids = {
-            "topic": f"org_unit_id {ou}, topic_id {key}",
-            "unit": f"org_unit_id {ou}, unit_id {key} (unit_info)",
-            "attachment": f"org_unit_id {ou}, announcement attachment "
-                          f"{str(key).replace('/', ', file ')} (get_announcement_attachment)",
-            "news": f"org_unit_id {ou}, announcement {key} (list_announcements)",
-        }.get(kind, f'org_unit_id {ou}, linked="{key}" (a file the course\'s pages link to: get_file)')
+        ids = _ids(hit["ou"], hit["target"])
         pages = ""
         if hit.get("page"):
             pages = f", page {hit['page']}" + (f"; also pages {', '.join(map(str, hit['also']))}" if "also" in hit else "")
