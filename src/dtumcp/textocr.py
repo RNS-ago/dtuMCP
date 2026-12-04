@@ -41,6 +41,7 @@ MAX_SLOPE = 0.2  # about 11°: a line's slant beyond it is taken to be a misfit
 _load_lock, _run_lock = threading.Lock(), threading.Lock()
 _model = None  # (detector, recogniser, characters) once loaded, False once it cannot be
 _missing = ""  # why _loaded could not have the models, for download._summary to say
+_failed = []  # (file, page, error) of pages whose image could not be read, for download._summary
 
 
 def _loaded():
@@ -174,7 +175,8 @@ def read(pdf: Path, page: int) -> list:
                             "-singlefile", str(pdf), str(Path(tmp) / "page")],
                            capture_output=True, check=True, timeout=60)
             image = Image.open(Path(tmp) / "page.ppm").convert("RGB")
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as e:
+        _failed.append((pdf.name, page, f"{type(e).__name__}: {e}"))
         return []
     w, h = image.size
     ratio = min(1.0, MAX_SIDE / max(w, h))

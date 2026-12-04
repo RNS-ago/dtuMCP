@@ -102,8 +102,13 @@ def rotate(path: str, degrees: int, pages: str = "") -> str:
     if turns and turned == _rotated(data, {}):
         raise RuntimeError(f"{file.name} cannot be turned: it is encrypted or signed, or its pages could not be found.")
     # turned here, as a turn undone leaves nothing for _process's _turn_saved to make again
-    file.with_name(file.name + ".turning").write_bytes(turned)
-    file.with_name(file.name + ".turning").replace(file)
+    turning = file.with_name(file.name + ".turning")
+    turning.write_bytes(turned)
+    try:
+        turning.replace(file)
+    except OSError:  # Windows: the PDF is open in a viewer
+        turning.unlink(missing_ok=True)
+        raise RuntimeError(f"Could not replace {file.name}: close any program that has it open, then rotate again.")
     store[str(ou)][file.relative_to(root).as_posix()] = turns
     store = {u: {f: t for f, t in files.items() if t} for u, files in store.items()}
     saved = DOWNLOADS / "_rotations.json"
@@ -223,7 +228,12 @@ def update(branch: str = "", force_reprocess: bool = False, force_download: bool
             steps.append(f"{_powershell(install)}; if ($LASTEXITCODE -ne 0) {{ Read-Host 'The install failed. "
                          "Close Claude, Cursor and anything else running dtumcp, then run dtumcp update again. "
                          "Press Enter to close'; exit 1 }")
-        steps += [*map(_powershell, after), "Read-Host 'Done. Press Enter to close'"]
+        # each step's failure listed at the end, as the else branch's RuntimeError does
+        quoted = lambda text: "'" + text.replace("'", "''") + "'"
+        steps += ["$failed = @()",
+                  *(f"{_powershell(c)}; if ($LASTEXITCODE -ne 0) {{ $failed += {quoted(shlex.join(c))} }}" for c in after),
+                  "if ($failed) { Write-Host ''; Write-Host 'dtumcp is updated, but these failed; run them again:'; "
+                  "$failed; Read-Host 'Press Enter to close' } else { Read-Host 'Done. Press Enter to close' }"]
         subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "; ".join(steps)],
                          cwd=clone, creationflags=subprocess.CREATE_NEW_CONSOLE)
         return f"The update goes on in a new window once this command exits. {restart}"

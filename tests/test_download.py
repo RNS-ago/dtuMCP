@@ -188,6 +188,11 @@ def test_summary():
         mod._missing = ""
     assert "\n\n  ✗ Page images were not read" in got and "No module named 'onnxruntime'" in got \
         and "reprocess --force" in got, got
+    # A page whose image could not be read says so too, counted once though both readers missed it; then forgotten
+    mod._failed.extend([("a.pdf", 3, "CalledProcessError: pdftoppm"), ("a.pdf", 3, "OSError: x"), ("b.pdf", 1, "OSError: y")])
+    got = mod._summary([("12106", row, [])])
+    assert "✗ 2 page images could not be read" in got and "a.pdf page 3, CalledProcessError" in got, got
+    assert "could not be read" not in mod._summary([("12106", row, [])])
 
 
 def test_force():

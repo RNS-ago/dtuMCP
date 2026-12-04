@@ -56,6 +56,7 @@ _load_lock, _run_lock = threading.Lock(), threading.Lock()
 _model = None  # (encoder, decoder, tokenizer, detector) once loaded, False once it cannot be
 _read = {}  # what _recognise made of each crop, by its pixels (_cached)
 _missing = ""  # why _loaded could not have the model, for download._summary to say
+_failed = []  # (file, page, error) of pages whose image could not be read, for download._summary
 KEEP = 5000  # crops _read holds at most; it starts over past that
 
 
@@ -502,8 +503,8 @@ def _reader(pdf: Path, page: int, figures=()):
                         kept = (max(x0, left + a), max(y0, top + b), min(x1, left + c), min(y1, top + d))
                         found.append((tuple(v * 72 / DPI for v in kept), latex))
                         break
-        except Exception:  # a page pdftoppm cannot render, or a model run that fails: what was read stands
-            pass
+        except Exception as e:  # a page pdftoppm cannot render, or a model run that fails: what was read stands
+            _failed.append((pdf.name, page, f"{type(e).__name__}: {e}"))
         done.append(found)
         return found
 

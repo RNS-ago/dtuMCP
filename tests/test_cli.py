@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 from _package import mod
 
@@ -437,5 +438,17 @@ def test_rotate(tmp_path):
                 raise AssertionError(bad)
             except RuntimeError:
                 pass
+        # Windows refuses to replace a PDF open in a viewer: rotate says so, and leaves no .turning behind
+        replace = Path.replace
+        Path.replace = lambda self, target: (_ for _ in ()).throw(PermissionError(13, "in use")) \
+            if self.suffix == ".turning" else replace(self, target)
+        try:
+            mod.rotate(str(pdf), 90, "1")
+            raise AssertionError("replaced")
+        except RuntimeError as e:
+            assert "close any program" in str(e) and not pdf.with_name("scan.pdf.turning").exists(), e
+        finally:
+            Path.replace = replace
+        assert pdf.read_bytes() == once
     finally:
         mod.DOWNLOADS, mod._reprocess, mod._summary = downloads, reprocess, summary

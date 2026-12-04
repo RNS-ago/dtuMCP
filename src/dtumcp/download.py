@@ -173,6 +173,15 @@ def _summary(rows: list) -> str:
         problems.append(f"  ✗ Page images were not read, so math pages have no $$ formulas and scanned pages "
                         f"no text ({missing}). Fix that (a missing module: install dtumcp again, with "
                         f"uv tool install --reinstall), then run {RUN} reprocess --force.")
+    # shortcut: the lists are the process's, so two runs at once in one MCP server share them; per run if that matters
+    failed = [*formulas._failed, *textocr._failed]
+    formulas._failed.clear(), textocr._failed.clear()
+    if failed:
+        name, page, error = failed[0]
+        pages = len({(n, p) for n, p, _ in failed})
+        problems.append(f"  ✗ {pages} page image{'s' if pages > 1 else ''} could not be read, so "
+                        f"{'they lack' if pages > 1 else 'it lacks'} $$ formulas or scanned text (first: {name} "
+                        f"page {page}, {error}). Fix that, then run {RUN} reprocess --force.")
     if problems:
         out += ["", *problems]
     out += ["", f"  Open {DOWNLOADS / 'index.html'} to see every course."]
