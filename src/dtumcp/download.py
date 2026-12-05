@@ -1,5 +1,6 @@
 """Downloading courses and terms, in the background, with a status line."""
 
+import hashlib
 import json
 import os
 import re
@@ -306,6 +307,20 @@ def _fetch_course(ou: int, prefix: str, report, force: bool = False) -> tuple:
 
     final = DOWNLOADS / _safe(name)
     root = _staging(ou) if force else final
+    # Each file's SHA-256 as DTU Learn sent it. One the last download saved
+    # alike, with this processing, is left on disk as it is and not read
+    # again: the rest of the course is done anew (fresh, for _process).
+    before = None if force else _copy(ou)
+    known = {(before["root"] / rel).resolve(): digest for rel, digest in (before.get("sent") or {}).items()} \
+        if before and before.get("processing") == PROCESSING else {}
+    sent, fresh = {}, set()
+
+    def kept(dest, content):
+        sent[dest] = digest = hashlib.sha256(content).hexdigest()
+        if known.get(dest.resolve()) == digest and dest.exists():
+            return True
+        fresh.add(dest.resolve())
+        return False
     shutil.rmtree(_staging(ou), ignore_errors=True)  # left by a process that died mid-download
     root.mkdir(parents=True, exist_ok=True)
     # ponytail: eight at a time; a course is a few hundred files at most, so
@@ -316,8 +331,8 @@ def _fetch_course(ou: int, prefix: str, report, force: bool = False) -> tuple:
         place = [tuple(p.lower() for p in parents) + (_stem(t.get("Title", ""), Path(t.get("Url") or "").suffix).lower(),)
                  for parents, t in jobs]
         shared = Counter(place)
-        tasks = [partial(_save_topic, c, ou, root, *job, shared[at] > 1) for job, at in zip(jobs, place)]
-        tasks += [partial(_save_attachment, c, ou, root, *job) for job in atts]
+        tasks = [partial(_save_topic, c, ou, root, *job, shared[at] > 1, kept=kept) for job, at in zip(jobs, place)]
+        tasks += [partial(_save_attachment, c, ou, root, *job, kept=kept) for job in atts]
         results = _each(pool, lambda task: task(), tasks, "files", say)
         keys = [t["TopicId"] for _, t in jobs] + [(nid, a["FileId"]) for nid, a in atts]
         files = {key: p for key, (p, _) in zip(keys, results) if p}
@@ -328,10 +343,10 @@ def _fetch_course(ou: int, prefix: str, report, force: bool = False) -> tuple:
             # files in D2L's file area. Fetch each of those once.
             refs.update(url for html in pages.values() for m in REFERENCE.finditer(html)
                         if (url := _d2l_file(m.group(2))))
-            return dict(_each(pool, lambda url: _save_linked(c, root, url), refs, "pictures and linked files", say))
+            return dict(_each(pool, lambda url: _save_linked(c, root, url, kept), refs, "pictures and linked files", say))
 
         linked = _process(root, ou, name, modules, news, files, fetch_linked, pool, say,
-                          {"saved": f"{datetime.now():%Y-%m-%d %H:%M}"})
+                          {"saved": f"{datetime.now():%Y-%m-%d %H:%M}"}, fresh if known else None, sent)
     if root != final:
         # The whole new copy takes the old one's place; the old one goes only then.
         old = root.with_name(f"{ou}.old")
@@ -412,15 +427,17 @@ def _turn_saved(root: Path, ou: int, paths) -> None:
 
 
 def _process(root, ou: int, name: str, modules, news, files: dict, fetch_linked, pool, say, stamp: dict,
-             fresh=None) -> dict:
+             fresh=None, sent=None) -> dict:
     """What a download does with a course's saved files, and a reprocess does
     again: their search text, the marks and rebuilt math of the PDFs, the
     index page, the files the pages link to (fetch_linked(pages) gives them,
     {url: path}), _search.js, and the record the reading tools answer from,
     with stamp's keys ({"saved": ...}) in it. files is {topic id or (news
     id, file id): path}. fresh, a set of resolved paths, limits the PDFs
-    whose marks are worked out again to those (rotate's): the rest keep the
-    record's. Returns the linked files, deduplicated."""
+    whose marks are worked out again to those (rotate's, or a download's new
+    and changed files): the rest keep the record's. sent, {path: SHA-256 as
+    DTU Learn sent it}, goes in the record for the next download. Returns
+    the linked files, deduplicated."""
 
     def marks_of(paths, phase):
         again = [p for p in paths if fresh is None or p.resolve() in fresh or _stored_marks(p) is None]
@@ -483,6 +500,8 @@ def _process(root, ou: int, name: str, modules, news, files: dict, fetch_linked,
     key = lambda k: "/".join(map(str, k)) if isinstance(k, tuple) else str(k)
     record = {
         "ou": ou, "name": name, **stamp, "processing": PROCESSING,
+        # each saved file's SHA-256 as DTU Learn sent it, {path: digest}, so the next download knows it (sent)
+        "sent": {p.relative_to(root).as_posix(): d for p, d in (sent or {}).items() if p.is_relative_to(root)},
         "modules": modules, "news": news,
         "files": {key(k): p.relative_to(root).as_posix() for k, p in files.items()},
         # What each saved PDF's pages hold that their text loses, for
@@ -573,7 +592,7 @@ def _reprocess(ou: int, prefix: str = "", report=lambda text: None, fresh=None) 
                 _each(pool, _resave, pdfs, "font maps", say)
             stamp = {"saved": copy.get("saved"), "processed": f"{datetime.now():%Y-%m-%d %H:%M}"}
             linked = _process(root, ou, name, copy["modules"], copy["news"], files, lambda pages: linked, pool, say, stamp,
-                              fresh)
+                              fresh, {root / rel: d for rel, d in (copy.get("sent") or {}).items()})
         _finish(name, prefix, say)
         missing = len(copy["files"]) - len(files)
         problems = [(f"{missing} saved files are missing from the folder; download_course fetches them again", [])] \

@@ -211,9 +211,13 @@ def _course_name(ou: int) -> str:
     return str(ou)
 
 
-def _store(dest: Path, content: bytes) -> str | None:
+def _store(dest: Path, content: bytes, kept=None) -> str | None:
     """Write a downloaded file, and say what went wrong if the disk refused
-    it, so one file that cannot be written fails alone, not its course."""
+    it, so one file that cannot be written fails alone, not its course.
+    kept(dest, content), when given, is asked first: true leaves the file on
+    disk as it is, as the last download saved it (download._fetch_course)."""
+    if kept and kept(dest, content):
+        return None
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
         _save(dest, content)
@@ -222,7 +226,7 @@ def _store(dest: Path, content: bytes) -> str | None:
     return None
 
 
-def _save_topic(client, ou: int, root: Path, parents: tuple, topic, own_id: bool = False) -> tuple:
+def _save_topic(client, ou: int, root: Path, parents: tuple, topic, own_id: bool = False, kept=None) -> tuple:
     try:
         r, name = _topic_fetch(ou, topic, client)
     except (RuntimeError, httpx.HTTPError) as e:
@@ -233,12 +237,12 @@ def _save_topic(client, ou: int, root: Path, parents: tuple, topic, own_id: bool
     # the unit shares, which would otherwise overwrite this one's file.
     stem = _stem(topic.get("Title", ""), Path(name).suffix) + (f" ({topic['TopicId']})" if own_id else "")
     dest = root.joinpath(*parents, stem + Path(name).suffix)
-    if problem := _store(dest, r.content):
+    if problem := _store(dest, r.content, kept):
         return None, f"{topic.get('Title', topic['TopicId'])}: {problem}"
     return dest, None
 
 
-def _save_attachment(client, ou: int, root: Path, news_id: int, att) -> tuple:
+def _save_attachment(client, ou: int, root: Path, news_id: int, att, kept=None) -> tuple:
     name = att["FileName"]
     dest = root / "Announcements" / f"{news_id}-{_safe(Path(name).stem)}{Path(name).suffix}"
     try:
@@ -246,7 +250,7 @@ def _save_attachment(client, ou: int, root: Path, news_id: int, att) -> tuple:
         r.raise_for_status()
     except httpx.HTTPError as e:
         return None, f"{name}: {e}"
-    if problem := _store(dest, r.content):
+    if problem := _store(dest, r.content, kept):
         return None, f"{name}: {problem}"
     return dest, None
 
@@ -281,7 +285,7 @@ def _linked_dest(root: Path, url: str) -> Path:
     return root.joinpath("_linked", *map(_safe, parts), _safe(name.stem) + name.suffix)
 
 
-def _save_linked(client, root: Path, url: str) -> tuple:
+def _save_linked(client, root: Path, url: str, kept=None) -> tuple:
     try:
         r = client.get(url)  # only ever a BASE URL, so the cookie stays on D2L
     except httpx.HTTPError:
@@ -291,7 +295,7 @@ def _save_linked(client, root: Path, url: str) -> tuple:
         return url, None
     # Kept by where it ended up: a short link names no file of its own.
     dest = _linked_dest(root, str(r.url))
-    if _store(dest, r.content):
+    if _store(dest, r.content, kept):
         return url, None  # as when it cannot be fetched: the page keeps its online link
     return url, dest
 

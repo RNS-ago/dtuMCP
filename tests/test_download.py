@@ -218,6 +218,32 @@ def test_force():
     assert not mod._staging(21).parent.exists()
 
 
+def test_unchanged_kept():
+    # A second download leaves a file DTU Learn sends alike as it is and does
+    # not read its PDF again; a changed one, or a forced download, is.
+    mod._course_name = lambda ou: "Kept course"
+    topic = {"TopicId": 5, "Title": "Notes", "Url": "/n.pdf", "TypeIdentifier": "File"}
+    mod._get = lambda path, **kw: {"Modules": [{"ModuleId": 1, "Title": "W1", "Topics": [topic], "Modules": []}]} \
+        if path.endswith("/toc") else []
+    saved = mod._file_topics, mod._topic_fetch, mod._page_marks
+    mod._file_topics = lambda modules: [(("W1",), topic)]
+    sent = [b"%PDF one"]
+    mod._topic_fetch = lambda ou, t, client: (types.SimpleNamespace(content=sent[0]), "n.pdf")
+    read = []
+    mod._page_marks = lambda path, step=lambda: None: read.append(path.name) or {"math": []}
+    try:
+        mod._download(22)
+        mod._download(22)
+        assert read == ["Notes.pdf"], read
+        sent[0] = b"%PDF two"
+        mod._download(22)
+        assert read == ["Notes.pdf"] * 2 and (mod.DOWNLOADS / "Kept course" / "W1" / "Notes.pdf").read_bytes() == sent[0]
+        mod._download(22, force=True)
+        assert len(read) == 3, read
+    finally:
+        mod._file_topics, mod._topic_fetch, mod._page_marks = saved
+
+
 def test_reprocess():
     # A saved course is worked out again from its record and files, without
     # DTU Learn: a PDF's font map is completed, its marks recomputed, the

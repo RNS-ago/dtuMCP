@@ -396,7 +396,11 @@ What an agent can call. Each also runs from the [command line](#command-line).
 
 `download_course` saves every file under `<course>/<unit>/` in the data folder,
 named after its topic so a rerun overwrites (a title that already ends in the
-file's extension, as `Lecture01.pdf`, does not get it twice). Announcement attachments go in
+file's extension, as `Lecture01.pdf`, does not get it twice). A rerun still
+fetches every file, but one DTU Learn sends exactly as last time (by SHA-256,
+kept in the course's record) is left as it is and its PDF not read again, so
+updating a course costs only its new and changed files; `--force`, and a new
+version that reads PDFs differently, do every file. Announcement attachments go in
 `<course>/Announcements/`, and pictures and course files that pages link to go
 in `<course>/_linked/`, with the pages pointed at the copies. A page's text
 marks each link to a saved file as `[saved file: topic_id 7]` or
