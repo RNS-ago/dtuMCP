@@ -1071,8 +1071,16 @@ def _rebuild_page(page, fonts: dict, rules: list, scale: float, delimiters: list
         text = re.sub(r"√\(([^\s()])\)", r"√\1", text)  # one symbol needs no brackets: √W
         out.append(DOLLARS.sub("$ ", text.rstrip()))
     if read:
-        out = _read_formulas(lines, out, read(_sentences(lines, scale)), scale, column)
+        maths = [tuple(v / scale for v in (r["left"], r["top"], r["right"], r["top"] + r["h"]))
+                 for line in lines for r in line["runs"] if _maths(r)]
+        out = _read_formulas(lines, out, read(_sentences(lines, scale), maths), scale, column)
     return "\n".join(out)
+
+
+def _maths(r) -> bool:
+    """Whether a run is set as math: math letters, a big operator, a drawn
+    bracket's piece or a fraction."""
+    return bool(r.get("math") or r["big"] or r["piece"] or r.get("bracket") or r.get("fraction"))
 
 
 def _sentences(lines: list, scale: float) -> list:
@@ -1081,16 +1089,29 @@ def _sentences(lines: list, scale: float) -> list:
     above a formula can sit right on it. Mostly text: more letters in text
     fonts than math letters and math signs (= × ⎡). The math in such a line
     stays, as a numerator Word sets level with the sentence above."""
-    def maths(r):
-        return bool(r.get("math") or r["big"] or r["piece"] or r.get("bracket") or r.get("fraction"))
-    boxes = []
-    for line in lines:
-        votes = [maths(r) if c.isalpha() else True for r in line["runs"] for c in r["text"]
-                 if c.isalpha() or unicodedata.category(c) == "Sm" or c in DELIMITER_PIECES]
-        if len(votes) >= 3 and 2 * sum(votes) < len(votes):
-            boxes += [tuple(v / scale for v in (r["left"], r["top"], r["right"], r["top"] + r["h"]))
-                      for r in line["runs"] if not maths(r)]
-    return boxes
+    return [tuple(v / scale for v in (r["left"], r["top"], r["right"], r["top"] + r["h"]))
+            for line in lines if _prose(line) for r in line["runs"] if not _maths(r)]
+
+
+def _prose(line) -> bool:
+    """Whether a line is mostly text: more letters in text fonts than math
+    letters and math signs (= × ⎡), at least three of them."""
+    votes = [_maths(r) if c.isalpha() else True for r in line["runs"] for c in r["text"]
+             if c.isalpha() or unicodedata.category(c) == "Sm" or c in DELIMITER_PIECES]
+    return len(votes) >= 3 and 2 * sum(votes) < len(votes)
+
+
+def _spelled(latex: str, runs: list) -> str:
+    """LaTeX with each word of four letters or more that the text layer's
+    runs under its box (runs) do not have, but have one, and only one, word
+    a letter off from, spelled as they do: the reader's lhen for then,
+    KeyGer for KeyGen. Command names stay."""
+    known = {w for r in runs for w in re.findall(r"[A-Za-z]{4,}", r["text"])}
+
+    def spelled(m):
+        near = {k for k in known if len(k) == len(m[0]) and sum(a != b for a, b in zip(k, m[0])) == 1}
+        return near.pop() if m[0] not in known and len(near) == 1 else m[0]
+    return re.sub(r"(?<![\\A-Za-z])[A-Za-z]{4,}(?![A-Za-z])", spelled, latex)
 
 
 EQUATION_NUMBER = re.compile(r"\(\s*[A-Z]?\d+(?:\.\d+)*[a-z]?\s*\)")  # (7), (2.13), (A1), (3b)
@@ -1101,7 +1122,8 @@ def _read_formulas(lines: list, out: list, found: list, scale: float, column: fl
     each displayed formula found on the page's image (found: (box in points,
     LaTeX), formulas._reader) as $$LaTeX$$ in place of the lines it covers:
     those with most of their runs' width inside its box, a run inside when
-    its middle is (lines are in pdftohtml's pixels, scale per point). A
+    its middle is (lines are in pdftohtml's pixels, scale per point), but a
+    line of text most of whose words the LaTeX lacks (_prose). A
     formula that covers no line, as one drawn rather than set in text, goes
     in as a line of its own where its top falls. An equation number the box
     stops short of, as (7) at the page's right edge, goes after the formula,
@@ -1116,13 +1138,35 @@ def _read_formulas(lines: list, out: list, found: list, scale: float, column: fl
     # each line to the formula that covers most of it, when that is more than half
     owner = [max(range(len(boxes)), key=lambda k: share(line, boxes[k]), default=None) for line in lines]
     owner = [k if k is not None and share(line, boxes[k]) > 0.5 else None for line, k in zip(lines, owner)]
+
+    def unread(line, k) -> bool:  # a line of text most of whose words in the box its reading lacks
+        x0, y0, x1, y1 = boxes[k]
+        said = re.sub(r"[^a-z]", "", found[k][1].lower())
+        words = [w.lower() for r in line["runs"] if not _maths(r) and x0 <= (r["left"] + r["right"]) / 2 <= x1
+                 for w in re.findall(r"[A-Za-z]{3,}", r["text"])]
+        return _prose(line) and bool(words) and 2 * sum(w not in said for w in words) > len(words)
+    # such a line stays, as a sentence the box takes in but the reading left out (a label beside it goes with it)
+    owner = [k if k is not None and not unread(line, k) else None for line, k in zip(lines, owner)]
     for k, ((x0, y0, x1, y1), (_, latex)) in enumerate(zip(boxes, found)):
         covered = [i for i, o in enumerate(owner) if o == k]
         numbers = [r["text"].strip() for i in covered for r in lines[i]["runs"]
                    if (r["left"] + r["right"]) / 2 > x1 and EQUATION_NUMBER.fullmatch(r["text"].strip())]
         if numbers and not re.search(r"\\(qquad|tag)\s*\{?\s*\([^()]*\)\s*\}?\s*$", latex):  # none read in the box
             latex += r"\qquad " + numbers[0]
-        text = " " * round(x0 / column) + f"$${latex}$$"
+        # the words of its lines beside the box, which the crop left out: a label before it, as
+        # Potential energy of load:, or words after it (an equation number has its place above);
+        # not math, which is the formula's own text where the box sits off the text layer's,
+        # nor what lies in a formula's box, as a unit of another formula on the same line
+        runs = [r for i in covered for r in sorted(lines[i]["runs"], key=lambda r: r["left"])
+                if r["text"].strip() and not _maths(r) and not any(
+                    b[0] <= (r["left"] + r["right"]) / 2 <= b[2] and b[1] <= r["mid"] <= b[3] for b in boxes)]
+        before = [r for r in runs if (r["left"] + r["right"]) / 2 < x0]
+        after = [r for r in runs if (r["left"] + r["right"]) / 2 > x1 and not EQUATION_NUMBER.fullmatch(r["text"].strip())]
+        words = lambda side: " ".join(r["text"].strip() for r in side)
+        latex = _spelled(latex, [r for line in lines for r in line["runs"]
+                                 if x0 <= (r["left"] + r["right"]) / 2 <= x1 and y0 <= r["mid"] <= y1])
+        text = (" " * round(min([x0] + [r["left"] for r in before]) / column) + (words(before) + "  " if before else "")
+                + f"$${latex}$$" + ("  " + words(after) if after else ""))
         if covered:
             for i in covered:
                 out[i] = (out[i][0], text if i == covered[0] else None)

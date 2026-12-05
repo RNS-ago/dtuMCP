@@ -7,7 +7,10 @@ what is drawn. In bench/formula_ocr it had the formulas' symbols right on
 97% of 98 crops, where the rebuild had 21%, at under a second a formula on
 the CPU. The detector finds them on the page whatever made the PDF, where
 rules over the text layer missed Word's equations at the margin and took
-figure labels for formulas (bench/formula_ocr/detect_eval.py).
+figure labels for formulas (bench/formula_ocr/detect_eval.py). The page's
+layout (layout.py) adds the formulas the detector takes for text within a
+line, and tells it the figures, logos and pictures it takes for formulas
+(_found).
 
 The models are downloaded on first use into the data folder's models/,
 about 200 MB, each file checked against its SHA-256: the detector, the
@@ -52,6 +55,11 @@ LINE_GAP, LINE_HEIGHT = 8, 10  # pixels: blank rows that part two lines (a fract
 REACH = 12  # pixels a detector's box may grow to take in ink it cuts (_grown)
 FIGURE_SHARE = 0.1  # of a box that figure paths wholly inside it may cover (_on_figure)
 FIGURE_MIN = 10  # points across a figure path spans, at least, to count (_on_figure)
+OVERLAP = 0.3  # of either box: a detector's box the layout's formula covers this much is that formula (_found)
+PICTURE = 0.5  # of a detector's box inside a block the layout takes for a picture: a figure, left out (_found)
+NESTED = 0.8  # of a layout's formula inside a detector's box, and at most of that box it covers: the box takes it in (_found)
+SAME = 0.9  # of each box in the other: the two models found one formula, and the detector's box, cut as the reader learned from, stands (_found)
+SET = 0.3  # of a detector's box in a picture covered by the text layer's math: a set formula, kept (_found)
 _load_lock, _run_lock = threading.Lock(), threading.Lock()
 _model = None  # (encoder, decoder, tokenizer, detector) once loaded, False once it cannot be
 _read = {}  # what _recognise made of each crop, by its pixels (_cached)
@@ -370,6 +378,69 @@ def _detect(image) -> list:
     return sorted(boxes, key=lambda b: (b[1], b[0]))
 
 
+def _found(image, sentences=(), maths=()) -> list:
+    """The displayed formulas on a page image, as boxes in its pixels (left,
+    top, right, bottom), top to bottom: the layout model's (layout._layout)
+    and the detector's (_detect).
+
+    The detector's in a block the layout takes for a picture by PICTURE are
+    left out, as labels in a figure, unless the text layer's math (maths,
+    boxes in points) covers SET of it: a formula set on a slide's drawing.
+    A layout formula holding two or more of the detector's boxes, as the
+    lines of a derivation, or words of sentences (boxes in points, as for
+    _reader) that the detector's boxes inside it leave out, a line of text
+    beside the formula, gives way to the detector's boxes: the recogniser
+    reads the lines one by one better than the block (on 41526's 17 such
+    pages, 1 word of the text layer lost against 0, and a denominator).
+    Where the two overlap by OVERLAP of either box, the detector's box
+    stands when the layout's lie wholly in it and leave a part of it out
+    (NESTED), as the lines of an aligned block, or a line drawn with no
+    text under it that the layout leaves out, or the two boxes all but
+    the same (SAME), as the recogniser learned from the detector's crops;
+    else the layout's. A box inside another is left to it.
+
+    On the formula review's 39 pages (bench/layout/review_v3.py) the layout
+    had 7 formulas the detector took for text within a line, PowerPoint's
+    and Word's among them, and none of the 10 labels in figures, logos and a
+    portrait it read; the detector had 3 the layout took for text, one a
+    chain of steps in a list. On 41526's 483 math pages the text layer's
+    math covered 0.41 to 0.72 of the 3 set formulas in pictures, at most
+    0.21 of the 21 labels and figures."""
+    from . import layout
+
+    blocks = layout._layout(image)
+    pictures = [box for kind, box, _ in blocks if kind in layout.PICTURES]
+    detected = _detect(image)
+    sentences, maths = ([tuple(v * DPI / 72 for v in b) for b in boxes] for boxes in (sentences, maths))
+
+    def share(a, b) -> float:  # of box a, how much lies in box b
+        inter = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+        return inter / max(1e-9, (a[2] - a[0]) * (a[3] - a[1]))
+
+    def holds(box, b) -> bool:  # b's middle in box
+        return box[0] <= (b[0] + b[2]) / 2 <= box[2] and box[1] <= (b[1] + b[3]) / 2 <= box[3]
+    found = []
+    for kind, f, _ in blocks:
+        if kind == "display_formula":
+            inside = [d for d in detected if share(d, f) > NESTED]
+            if len(inside) >= 2 or inside and any(holds(f, w) and not any(holds(d, w) for d in inside) for w in sentences):
+                found += inside
+            else:
+                found.append(f)
+    for b in detected:
+        if any(share(b, p) > PICTURE for p in pictures) and sum(share(b, m) for m in maths) < SET:
+            continue
+        overlapping = [f for f in found if share(b, f) > OVERLAP or share(f, b) > OVERLAP]
+        if not overlapping:
+            found.append(b)
+        elif (all(share(f, b) > NESTED for f in overlapping) and sum(share(b, f) for f in overlapping) < NESTED
+              or len(overlapping) == 1 and min(share(b, overlapping[0]), share(overlapping[0], b)) > SAME):
+            found = [f for f in found if f not in overlapping] + [b]
+    # a box inside another, as the layout's inner box of a formula it also boxed whole, is read with it
+    found = [b for b in found if not any(f != b and share(b, f) > NESTED and share(f, b) <= NESTED for f in found)]
+    return sorted(found, key=lambda b: (b[1], b[0]))
+
+
 def _leftover(grey, box: tuple, inside: list) -> list:
     """The lines of ink in a detector's box (pixels) on rows none of the boxes
     inside it reach, nor come within REACH of (_grown would take them in),
@@ -447,7 +518,7 @@ def _on_figure(box: tuple, figures) -> bool:
 def _reader(pdf: Path, page: int, figures=()):
     """For _rebuild_page: a function giving the page's displayed formulas
     as (box in points as (left, top, right, bottom), LaTeX): found by the
-    detector on the page rendered at DPI, less those on a figure (_on_figure,
+    layout and the detector on the page rendered at DPI, told apart by the text layer's sentences and math (maths, boxes in points) (_found), less those on a figure (_on_figure,
     figures being the page's figure paths' boxes in points), each box grown to its ink (_grown),
     the words of sentences given (boxes in points) that lie mostly above or
     below the detector's box, as the line above a formula on a slide that
@@ -459,7 +530,7 @@ def _reader(pdf: Path, page: int, figures=()):
         return None
     done = []
 
-    def read(sentences=()) -> list:
+    def read(sentences=(), maths=()) -> list:
         import numpy as np
         from PIL import Image, ImageDraw, ImageStat
 
@@ -475,7 +546,7 @@ def _reader(pdf: Path, page: int, figures=()):
                 image = Image.open(Path(tmp) / "page.ppm").convert("RGB")
             grey = np.asarray(image.convert("L"), dtype=np.int16)
             background = float(np.median(grey))  # the page's: mostly paper
-            for box in _detect(image):
+            for box in _found(image, sentences, maths):
                 if _on_figure(tuple(v * 72 / DPI for v in box), figures):
                     continue
                 x0, y0, x1, y1 = _grown(grey, tuple(round(v) for v in box), background)

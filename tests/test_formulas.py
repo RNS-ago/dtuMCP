@@ -38,7 +38,9 @@ def test_read_formulas():
     # (most of their runs' width inside its box, which comes in points: the
     # page is in pixels at zoom 1.5 here); a sentence it only touches stays,
     # and a formula covering no line, drawn rather than set in text, goes in
-    # where its top falls, an equation number past its box after it.
+    # where its top falls, an equation number past its box after it, and a
+    # label beside a box, which its crop left out, before it; a sentence in
+    # the box whose words the LaTeX lacks stays.
     # Nothing found: the rebuild's text as it was.
     def run(top, left, width, font, text):
         return f'<text top="{top}" left="{left}" width="{width}" height="16" font="{font}">{text}</text>'
@@ -47,16 +49,22 @@ def test_read_formulas():
         run(140, 300, 60, 1, "x = y"),
         run(140, 800, 30, 0, "(3)"),
         run(162, 300, 60, 1, "z = w"),
+        run(182, 300, 300, 0, "a sentence read into neither"),
         run(200, 100, 600, 0, "which ends the proof, a sentence the box only touches the end of"),
         run(300, 100, 300, 0, "More text $$5"),  # the page's own $$, set apart
+        run(400, 100, 150, 0, "Total energy:"),
+        run(400, 400, 200, 1, "E = U + W"),
     ]) + "</page>")
     fonts = {"0": (18, "AB+CMR12"), "1": (18, "AB+CMMI12")}
     found = [((290 / 1.5, 135 / 1.5, 640 / 1.5, 203 / 1.5), r"\begin{gathered}x=y\\z=w\end{gathered}"),
-             ((100 / 1.5, 240 / 1.5, 300 / 1.5, 280 / 1.5), r"\int f")]
-    lines = [" ".join(line.split()) for line in mod._rebuild_page(page, fonts, [], 1.5, read=lambda sentences: found).splitlines()]
+             ((100 / 1.5, 240 / 1.5, 300 / 1.5, 280 / 1.5), r"\int f"),
+             ((390 / 1.5, 395 / 1.5, 610 / 1.5, 420 / 1.5), r"E=U+W")]
+    lines = [" ".join(line.split()) for line in mod._rebuild_page(page, fonts, [], 1.5, read=lambda sentences, maths: found).splitlines()]
     assert lines == ["Hence it is seen that", r"$$\begin{gathered}x=y\\z=w\end{gathered}\qquad (3)$$",
-                     "which ends the proof, a sentence the box only touches the end of", r"$$\int f$$", "More text $ $5"], lines
-    assert mod._rebuild_page(page, fonts, [], 1.5, read=lambda sentences: []) == mod._rebuild_page(page, fonts, [], 1.5)
+                     "a sentence read into neither",
+                     "which ends the proof, a sentence the box only touches the end of", r"$$\int f$$", "More text $ $5",
+                     "Total energy: $$E=U+W$$"], lines
+    assert mod._rebuild_page(page, fonts, [], 1.5, read=lambda sentences, maths: []) == mod._rebuild_page(page, fonts, [], 1.5)
 
 
 def test_detect():
@@ -199,7 +207,7 @@ def test_sentences():
     ]) + "</page>")
     fonts = {"0": (18, "AB+CMR12"), "1": (18, "AB+CMMI12")}
     told = []
-    mod._rebuild_page(page, fonts, [], 1.5, read=lambda sentences: told.append(sentences) or [])
+    mod._rebuild_page(page, fonts, [], 1.5, read=lambda sentences, maths: told.append(sentences) or [])
     assert told == [[(100 / 1.5, 100 / 1.5, 300 / 1.5, 116 / 1.5)]], told
 
 
@@ -240,3 +248,69 @@ def test_numbered():
     draw.rectangle((860, 20, 885, 40), fill="black")
     formula, number = mod._numbered(image, whole=False)  # a number the box cut through: left out
     assert formula.size == (206, 60) and number is None, (formula.size, number)
+
+
+def test_found(monkeypatch):
+    # The layout's displayed formulas and the detector's, less the
+    # detector's in a picture (a figure's label): of two overlapping, the
+    # layout's, unless the detector's takes it in whole, as an aligned block
+    # whose lines the layout boxed one by one.
+    from dtumcp import layout
+    monkeypatch.setattr(layout, "_layout", lambda image: [
+        ("text", (0, 0, 500, 40), .9), ("display_formula", (100, 100, 300, 150), .9), ("image", (0, 400, 500, 600), .9),
+        ("display_formula", (100, 700, 300, 730), .9), ("display_formula", (100, 740, 300, 770), .9)])
+    monkeypatch.setattr(mod.formulas, "_detect", lambda image: [
+        (130, 98, 290, 152), (100, 200, 300, 240), (50, 450, 120, 480), (95, 695, 305, 775)])
+    assert mod._found(None) == [(100, 100, 300, 150), (100, 200, 300, 240), (95, 695, 305, 775)]
+    # A formula set in the picture, its box mostly the text layer's math
+    # (boxes in points, the page at 150 dpi), stays; a layout formula that
+    # took in a sentence's words beside the detector's box gives way to it.
+    pt = lambda *box: tuple(v * 72 / 150 for v in box)
+    monkeypatch.setattr(layout, "_layout", lambda image: [
+        ("image", (0, 400, 500, 600), .9), ("display_formula", (100, 800, 600, 900), .9)])
+    monkeypatch.setattr(mod.formulas, "_detect", lambda image: [
+        (50, 450, 120, 480), (200, 500, 400, 530), (100, 800, 300, 900)])
+    assert mod._found(None, [pt(450, 840, 550, 860)], [pt(205, 502, 395, 528)]) == [
+        (200, 500, 400, 530), (100, 800, 300, 900)]
+    assert mod._found(None) == [(100, 800, 600, 900)]
+    # A layout block over two of the detector's lines gives way to them.
+    monkeypatch.setattr(layout, "_layout", lambda image: [("display_formula", (100, 100, 500, 300), .9)])
+    monkeypatch.setattr(mod.formulas, "_detect", lambda image: [(110, 110, 480, 180), (110, 220, 480, 290)])
+    assert mod._found(None) == [(110, 110, 480, 180), (110, 220, 480, 290)]
+    # Of two all but the same boxes, the detector's.
+    monkeypatch.setattr(layout, "_layout", lambda image: [("display_formula", (100, 100, 500, 200), .9)])
+    monkeypatch.setattr(mod.formulas, "_detect", lambda image: [(103, 101, 497, 201)])
+    assert mod._found(None) == [(103, 101, 497, 201)]
+    # The layout's inner box of a formula it boxed whole goes with it.
+    monkeypatch.setattr(layout, "_layout", lambda image: [
+        ("display_formula", (100, 100, 500, 200), .9), ("display_formula", (110, 110, 300, 190), .9)])
+    monkeypatch.setattr(mod.formulas, "_detect", lambda image: [])
+    assert mod._found(None) == [(100, 100, 500, 200)]
+
+
+def test_layout(monkeypatch):
+    # The model's rows (class, score, box in the page's pixels, place in the
+    # reading order) over SCORE, in that order, named by its labels; the page
+    # goes in squeezed to SIZE x SIZE, with its scale each way.
+    import numpy as np
+    from PIL import Image
+    from dtumcp import layout
+    rows = [(2, .9, 0, 300, 100, 340, 5), (0, .4, 0, 0, 10, 10, 0), (1, .8, 0, 10, 100, 50, 1)]
+
+    class Session:
+        def run(self, names, feed):
+            assert feed["image"].shape == (1, 3, 800, 800), feed["image"].shape
+            assert feed["scale_factor"].tolist() == [[2.0, 1.0]], feed["scale_factor"]
+            return [np.array(rows, dtype=np.float32)]
+    monkeypatch.setattr(layout, "_loaded", lambda: (Session(), ["text", "header", "display_formula"]))
+    got = layout._layout(Image.new("RGB", (800, 400), "white"))
+    assert [(k, b) for k, b, _ in got] == [("header", (0.0, 10.0, 100.0, 50.0)), ("display_formula", (0.0, 300.0, 100.0, 340.0))], got
+
+
+def test_spelled():
+    # A word the reader got one letter off from the text layer under its box
+    # takes the text layer's spelling; command names, words it has and words
+    # with two near ones stay.
+    runs = [{"text": "if c1 ≠ c2 then return 1"}, {"text": "KeyGen() Keys Kept"}]
+    assert mod._spelled(r"\mathrm{if~lhen~return}\,\mathsf{KeyGer}()\,\mathrm{Keps}\,\mathrm{thin}", runs) == \
+        r"\mathrm{if~then~return}\,\mathsf{KeyGen}()\,\mathrm{Keps}\,\mathrm{then}"

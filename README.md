@@ -358,9 +358,11 @@ What an agent can call. Each also runs from the [command line](#command-line).
   roughly: look at those pages.
 - **Displayed formulas are read from the page's image.** On a rebuilt
   page, [Pix2Text](https://github.com/breezedeus/Pix2Text)'s formula detector
-  (MFD 1.5) finds the formulas set apart from the text on the page drawn at
-  150 dpi, whatever made the PDF, and its recogniser (MFR 1.5) reads each as
-  LaTeX, on the CPU. A formula goes in the page as `$$…$$` in place of the
+  (MFD 1.5) and PaddlePaddle's layout model (PP-DocLayoutV3, of PaddleOCR-VL)
+  find the formulas set apart from the text on the page drawn at 150 dpi,
+  whatever made the PDF; the layout model also tells figures, logos and
+  pictures apart, so their labels are not read as formulas. Pix2Text's
+  recogniser (MFR 1.5) reads each formula as LaTeX, on the CPU. A formula goes in the page as `$$…$$` in place of the
   rebuilt lines it covers. It reads matrices, cases, roots and Word's drawn
   brackets, which the rebuild loses: on 98 benchmark formulas it had the
   symbols right on 97%, where the rebuild had 21%. A box that cuts the ink
@@ -368,9 +370,9 @@ What an agent can call. Each also runs from the [command line](#command-line).
   `\left`/`\right` or environments do not pair up, or that holds nothing
   but spacing, gets one more try on a cleaned crop, then is left out and the
   rebuild's text stands. Formulas within a line of text keep the rebuild's
-  notation. It takes about 0.4 s a page and 0.8 s a formula: a 100-page set
-  of lecture notes adds two to three minutes to its download. The models,
-  about 200 MB, download into the data folder's `models/` on the first
+  notation. It takes about 1.4 s a page and 0.8 s a formula: a 100-page set
+  of lecture notes adds three to four minutes to its download. The models,
+  about 330 MB, download into the data folder's `models/` on the first
   download that needs them, each file checked against its SHA-256; the
   recogniser's decoder is an export of the same weights with a KV cache,
   twice as fast. A scanned page, a picture with no text layer, has its

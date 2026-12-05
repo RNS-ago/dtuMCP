@@ -18,7 +18,9 @@ That copies the plugin dtumcp ships and its tool list into
 (`%APPDATA%\LearnHarness\data\plugins\dtu-learn\dist\` on Windows). If
 **Settings → Community plugins** shows a different plugins directory, pass that
 one as the argument. Restart LearnHarness, which loads plugin code only at
-start, and enable **DTU Learn** under Settings → Community plugins.
+start, and enable **DTU Learn** under Settings → Community plugins. From
+LearnHarness 0.8 that page starts in Restricted mode, which runs no
+community plugin: turn it off there first.
 
 `dtumcp update` installs the plugin again when it brings a new version, if the
 plugin is in the default directory; one installed elsewhere needs

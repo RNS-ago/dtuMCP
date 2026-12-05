@@ -322,7 +322,8 @@ def install_learnharness(plugins: str = "", force: bool = False) -> str:
     shutil.rmtree(aside, ignore_errors=True)
     left = f" Could not delete the old plugin at {aside}; the next install does." if aside.exists() else ""
     return (f"Installed into {dest}.{left}\nRestart LearnHarness, which loads plugin code only at start, "
-            "and enable DTU Learn under Settings -> Community plugins if it is new.")
+            "and enable DTU Learn under Settings -> Community plugins if it is new "
+            "(LearnHarness 0.8 starts in Restricted mode, which runs no community plugin: turn it off there).")
 
 
 def completions(shell: str) -> str:

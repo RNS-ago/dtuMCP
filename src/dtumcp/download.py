@@ -30,7 +30,7 @@ from .files import (
 )
 from .index_page import _index_html, _search_entry, _search_pages, _write_landing
 from .search import _index, _sync_index
-from . import formulas, tasks, textocr
+from . import formulas, layout, tasks, textocr
 
 
 def _course(ou: int, ctx: Context | None = None) -> dict:
@@ -173,6 +173,10 @@ def _summary(rows: list) -> str:
         problems.append(f"  ✗ Page images were not read, so math pages have no $$ formulas and scanned pages "
                         f"no text ({missing}). Fix that (a missing module: install dtumcp again, with "
                         f"uv tool install --reinstall), then run {RUN} reprocess --force.")
+    elif layout._missing:  # formulas are still found, by the detector alone
+        problems.append(f"  ✗ The page layout model could not be had ({layout._missing}), so some displayed "
+                        f"formulas are missed and labels in figures read as formulas. Fix that, then run "
+                        f"{RUN} reprocess --force.")
     # shortcut: the lists are the process's, so two runs at once in one MCP server share them; per run if that matters
     failed = [*formulas._failed, *textocr._failed]
     formulas._failed.clear(), textocr._failed.clear()
@@ -355,11 +359,13 @@ def _fetch_course(ou: int, prefix: str, report, force: bool = False) -> tuple:
 # Which processing made a course's saved copy, kept in its record. Bump it
 # when a change alters what _process or _resave makes of the same files, so
 # dtumcp update reprocesses the courses an older version saved.
-PROCESSING = 7  # 2: displayed formulas read from the page image (formulas.py); 3: equation
+PROCESSING = 8  # 2: displayed formulas read from the page image (formulas.py); 3: equation
 # numbers read apart, topic files no longer named Lecture01.pdf.pdf (_stem; a copy saved before keeps those names until download_course --force); 4: of nested formula boxes, the inner ones;
 # 5: a page's own $$ set apart, \fbox read as \boxed (pdfmath.DOLLARS, formulas._tidy)
 # 6: the displayed formulas of scanned pages, with no text layer (pdfmath._scanned)
 # 7: the words of scanned pages too (textocr)
+# 8: displayed formulas found by the page's layout too, figures told by it (layout.py, formulas._found);
+# the words beside a formula's box, or in it but not read, kept; one-letter slips spelled as the text layer has them (pdfmath)
 
 
 def _with_scans(pages: list, path: Path, marks: dict | None) -> list:
