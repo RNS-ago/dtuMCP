@@ -547,7 +547,7 @@ def main() -> None:
             # The LearnHarness plugin's searches: a JSON request a line on
             # stdin, its answer a line on stdout, from one process that stays,
             # rather than a process per keystroke in the view's search box.
-            # {"id", "tool": true, "query", "org_unit_id", "limit", "kind"}
+            # {"id", "tool": true, "query", "org_unit_id", "limit", "kind", "topic_id", "linked"}
             # answers as search_courses does, with the search for the tool
             # card; any other {"id", "query", "only", "limit", "partial",
             # "hideBroken", "kind"} answers with the search alone.
@@ -557,7 +557,8 @@ def main() -> None:
                     ask = json.loads(line)  # in the try: one bad line must not end the process either
                     if ask.get("tool"):
                         text, found = _search_answer(ask.get("query", ""), int(ask.get("org_unit_id") or 0),
-                                                     int(ask.get("limit") or 15), ask.get("kind") or "")
+                                                     int(ask.get("limit") or 15), ask.get("kind") or "",
+                                                     ask.get("topic_id") or 0, ask.get("linked") or "")
                         answer = {"text": text, "found": found}
                     else:
                         answer = _search(ask.get("query", ""), int(ask.get("only") or 0), int(ask.get("limit") or 100),

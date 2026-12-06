@@ -196,13 +196,19 @@ const pagesOf = input => {
 };
 const quoted = (w, fallback) => w.title ? `“${w.title}”` : fallback;
 const courseOf = (w, input) => w.course ?? (input?.org_unit_id ? `course ${input.org_unit_id}` : "a course");
+// A search's scope: every course, one course, or one file of it (topic_id or linked).
+const searchScope = (input, w) => {
+	if (!input?.org_unit_id) return "your courses";
+	const file = input.linked ? `“${String(input.linked).split("/").pop()}”` : input.topic_id ? quoted(w, `topic ${input.topic_id}`) : "";
+	return file ? `${file} in ${courseOf(w, input)}` : courseOf(w, input);
+};
 const TOOL_CARDS = {
 	dtu_search_courses: (input, w) => {
-		const scope = input?.org_unit_id ? courseOf(w, input) : "your courses";
+		const scope = searchScope(input, w);
 		return [`Searching ${scope} for “${input?.query ?? ""}”`, `Searched ${scope} for “${input?.query ?? ""}”`];
 	},
 	dtu_search_formulas: (input, w) => {
-		const scope = input?.org_unit_id ? courseOf(w, input) : "your courses";
+		const scope = searchScope(input, w);
 		return [`Searching ${scope} for the formula “${input?.query ?? ""}”`, `Searched ${scope} for the formula “${input?.query ?? ""}”`];
 	},
 	dtu_get_file: (input, w) => [`Reading ${quoted(w, "a file")}`, `Read ${quoted(w, "a file")}`, { topic: input?.topic_id }],

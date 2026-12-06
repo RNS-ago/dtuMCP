@@ -13,7 +13,8 @@ from urllib.parse import unquote
 
 from .app import DOWNLOADS
 from .client import _number
-from .courses import _copies
+from .courses import _copies, _copy
+from .files import _linked_path
 from .pdfmath import FIGURES, _math_text
 
 
@@ -247,7 +248,7 @@ def _kind_list(kind: str | list[str]) -> set[str]:
 
 
 def _search(query, only: int = 0, limit: int = 15, partial: bool = True, hide_broken: bool = True,
-            kinds: set | tuple = ()) -> dict:
+            kinds: set | tuple = (), item: str = "") -> dict:
     """The saved courses searched for query's words, ranked. A course
     material item (a file, a unit's text, an announcement) ranks by how many
     of the words it has, then by its best page: how many of the words that
@@ -261,7 +262,8 @@ def _search(query, only: int = 0, limit: int = 15, partial: bool = True, hide_br
     odd parts are matches, or, for an item with none of the words in its
     text, only: where they are ("title", "unit path" or both). kinds keeps to items of those kinds (_kinds);
     kinds counts the matches of each kind before that, for the view's
-    filter."""
+    filter. item keeps to one item and its figures, by its target as the
+    index keeps it (_item_scope)."""
     terms = _terms(query)
     if not terms:
         return {"total": 0, "complete": 0, "hits": [], "kinds": {}}
@@ -274,8 +276,9 @@ def _search(query, only: int = 0, limit: int = 15, partial: bool = True, hide_br
         courses = {ou: (name, mtime, folder) for ou, name, mtime, folder in db.execute(
             "SELECT ou, name, mtime, folder FROM courses")}
         docs = {row[0]: row for row in db.execute(
-            "SELECT id, ou, title, place, kind, target, broken, pages, figure FROM docs"
-            + " WHERE ou = ?" * bool(only), (only,) if only else ())}
+            "SELECT id, ou, title, place, kind, target, broken, pages, figure FROM docs WHERE 1"
+            + " AND ou = ?" * bool(only) + " AND target = ?" * bool(item),
+            (*[only] * bool(only), *[item] * bool(item)))}
         rows = {rowid: [doc, page, score, set()] for rowid, doc, page, score in db.execute(
             f"SELECT rowid, doc, page, bm25(pages, {INDEX_WEIGHTS}) FROM pages WHERE pages MATCH ?", (anything,))
             if doc in docs and not (hide_broken and docs[doc][6])}
@@ -476,13 +479,13 @@ def _math_words(text: str) -> list[str]:
     return words
 
 
-def _formula_search(query: str, only: int = 0, limit: int = 10) -> tuple[int, list]:
+def _formula_search(query: str, only: int = 0, limit: int = 10, item: str = "") -> tuple[int, list]:
     """The formulas read from the saved courses' PDFs most like query, best
     first, as (how many matched, [(match, ou, course, title, kind, where,
     target, page, LaTeX)]). Alike by their words and pairs of words in a
     row (_math_words), each weighed by how rare it is among the formulas
     searched (tf-idf, cosine): a rare symbol or a whole sequence counts for
-    more than an = sign."""
+    more than an = sign. item keeps to one PDF (_item_scope)."""
     import math
 
     def features(words):
@@ -495,8 +498,9 @@ def _formula_search(query: str, only: int = 0, limit: int = 10) -> tuple[int, li
         db.execute("BEGIN")
         rows = db.execute(
             "SELECT f.page, f.latex, f.words, d.ou, c.name, d.title, d.kind, d.place, d.target FROM formulas f "
-            "JOIN docs d ON d.id = f.doc JOIN courses c ON c.ou = d.ou" + " WHERE d.ou = ?" * bool(only),
-            (only,) if only else ()).fetchall()
+            "JOIN docs d ON d.id = f.doc JOIN courses c ON c.ou = d.ou WHERE 1"
+            + " AND d.ou = ?" * bool(only) + " AND d.target = ?" * bool(item),
+            (*[only] * bool(only), *[item] * bool(item))).fetchall()
     found = [features(row[2].split()) for row in rows]
     seen = Counter(f for got in found for f in got)
     weight = {f: math.log((len(rows) + 1) / (seen[f] + 1)) + 1 for f in asked}
@@ -531,6 +535,36 @@ def _course_scope(names: dict, org_unit_id) -> int:
     return only
 
 
+def _item_scope(db: sqlite3.Connection, only: int, topic_id: int | str = 0, linked: str = "") -> tuple[str, str]:
+    """The item a search keeps to, from get_file's topic_id or linked (the
+    _linked/... path or the link itself; linked first, as get_file takes
+    them), as its target in the index and its name for the answer's text;
+    ("", "") for every item."""
+    if not (topic_id or linked):
+        return "", ""
+    if not only:
+        raise RuntimeError("topic_id and linked name an item in one course: pass its org_unit_id too.")
+    if linked:
+        copy = _copy(only) or {}
+        linked = _linked_path(copy, linked)
+        # A linked file that is a topic's or attachment's file is saved and indexed as that one (_search_docs).
+        key = next((key for key, saved in (copy.get("files") or {}).items() if saved == linked), None)
+        target = {"linked": linked} if key is None else {"attachment": key} if "/" in key else {"topic": int(key)}
+        name = f'linked file "{linked}"'
+    else:
+        target, name = {"topic": _number(topic_id)}, f"topic {_number(topic_id)}"
+    # The item's own row, before its figures', which share its target.
+    found = db.execute("SELECT title, broken FROM docs WHERE ou = ? AND target = ? ORDER BY id LIMIT 1",
+                       (only, json.dumps(target))).fetchone()
+    if not found:
+        raise RuntimeError(f"No {name} among course {only}'s searchable items. course_contents lists its topic ids, "
+                           'and search_courses gives the linked="_linked/..." path of a file its pages link to.')
+    if found[1]:  # as get_file says of one
+        raise RuntimeError(f"'{found[0]}' is marked broken in the course: it was copied from an earlier "
+                           "offering without its file, and nobody but the teacher can fix that.")
+    return json.dumps(target), name
+
+
 def _ids(ou: int, target: dict) -> str:
     """What get_file and the others take to open a search hit's item."""
     (kind, key), = target.items()
@@ -543,17 +577,20 @@ def _ids(ou: int, target: dict) -> str:
     }.get(kind, f'org_unit_id {ou}, linked="{key}" (a file the course\'s pages link to: get_file)')
 
 
-def _formula_answer(query: str, org_unit_id: int | str = 0, limit: int = 10) -> str:
+def _formula_answer(query: str, org_unit_id: int | str = 0, limit: int = 10,
+                    topic_id: int | str = 0, linked: str = "") -> str:
     """search_formulas' text."""
     with closing(_index()) as db:
         _sync_index(db)
         names = dict(db.execute("SELECT ou, name FROM courses ORDER BY folder"))
-    if not names:
-        return "No course is downloaded yet, so there is nothing to search. download_course saves one."
-    only = _course_scope(names, org_unit_id)
-    total, hits = _formula_search(query, only, min(50, max(1, limit)))
+        if not names:
+            return "No course is downloaded yet, so there is nothing to search. download_course saves one."
+        only = _course_scope(names, org_unit_id)
+        item, item_name = _item_scope(db, only, topic_id, linked)
+    total, hits = _formula_search(query, only, min(50, max(1, limit)), item)
     if not total:
-        return (f'No formula like "{query}" in {f"course {only}" if only else "the downloaded courses"}. '
+        where = f"{item_name + ' of ' if item_name else ''}course {only}" if only else "the downloaded courses"
+        return (f'No formula like "{query}" in {where}. '
                 "Only displayed formulas read from PDF pages are here: search_courses finds the words around one.")
     shown = f"; the best {len(hits)} shown" if total > len(hits) else ""
     lines = [f"{total} formula{'' if total == 1 else 's'} like it, best first{shown}:"]
@@ -563,26 +600,28 @@ def _formula_answer(query: str, org_unit_id: int | str = 0, limit: int = 10) -> 
     return "\n".join(lines)
 
 
-def _search_answer(query, org_unit_id: int | str = 0, limit: int = 15,
-                   kind: str | list[str] = "") -> tuple[str, dict]:
+def _search_answer(query, org_unit_id: int | str = 0, limit: int = 15, kind: str | list[str] = "",
+                   topic_id: int | str = 0, linked: str = "") -> tuple[str, dict]:
     """search_courses' text, and the search it shows, for the plugin's tool card."""
     with closing(_index()) as db:
         _sync_index(db)
         names = dict(db.execute("SELECT ou, name FROM courses ORDER BY folder"))
         known = set().union(*(_kinds(*row) for row in db.execute("SELECT kind, title, target FROM docs")))
-    kinds = _kind_list(kind)
-    if kinds - known and names:
-        raise RuntimeError(f"No item in the downloaded courses is of kind {', '.join(sorted(kinds - known))}. "
-                           f"The kinds there are: {', '.join(sorted(known))}.")
-    only = _course_scope(names, org_unit_id)
-    found = _search(query, only, min(50, max(1, limit)), kinds=kinds)
+        kinds = _kind_list(kind)
+        if kinds - known and names:
+            raise RuntimeError(f"No item in the downloaded courses is of kind {', '.join(sorted(kinds - known))}. "
+                               f"The kinds there are: {', '.join(sorted(known))}.")
+        only = _course_scope(names, org_unit_id)
+        item, item_name = _item_scope(db, only, topic_id, linked) if names else ("", "")
+    found = _search(query, only, min(50, max(1, limit)), kinds=kinds, item=item)
     total, hits, complete = found["total"], found["hits"], found["complete"]
     if not total:
         if not names:
             return "No course is downloaded yet, so there is nothing to search. download_course saves one.", found
         saved = "; ".join(f"[{ou}] {name}" for ou, name in names.items())
         among = f" among items of kind {', '.join(sorted(kinds))}" if kinds else ""
-        return (f'No matches for "{query}"{among} in {f"course {only}" if only else "the downloaded courses"}. '
+        where = f"{item_name + ' of ' if item_name else ''}course {only}" if only else "the downloaded courses"
+        return (f'No matches for "{query}"{among} in {where}. '
                 f"Downloaded: {saved}."), found
     shown = f"; the best {len(hits)} shown" if total > len(hits) else ""
     if complete == total:

@@ -188,7 +188,7 @@ teachers actually handed me this term.
   the call says so: call the same tool again with the same course or term
   for its progress and, once done, its summary. Start no other download
   until it is done.
-- `search_courses(query, org_unit_id, limit, kind)` — searches the saved courses
+- `search_courses(query, org_unit_id, limit, kind, topic_id, linked)` — searches the saved courses
   for words: titles, unit text, announcements and the text inside files, a
   PDF's page by page. Each word matches the start of a word, so `reduc` finds
   "reductions". Matches with every word come first, best first, then those
@@ -203,18 +203,21 @@ teachers actually handed me this term.
   when you are after a calculation, `kind="pdf pptx"` for slides and
   notes, or `kind="figure"` for a PDF's figure by its caption, which gives
   its page and the path of its picture. Left out, every kind is searched. Pass an
-  `org_unit_id` to keep to one course. Courses use their own terms and
+  `org_unit_id` to keep to one course, and with it a `topic_id` or `linked`
+  path, as `get_file` takes them, to keep to one file: which of its pages
+  have the words. Courses use their own terms and
   abbreviations: when a search comes back thin, try those, or fewer words.
   Only saved courses are searched.
-- `search_formulas(query, org_unit_id, limit)` — finds a displayed formula
+- `search_formulas(query, org_unit_id, limit, topic_id, linked)` — finds a displayed formula
   (an equation set apart on a PDF page, read from the page image) like
   `query`, written in LaTeX (`\sigma_{rr} = -\frac{2P\cos\theta}{\pi r}`),
   Unicode (`σ_rr = −2P cos θ/(πr)`) or plain words for its symbols
   (`sigma_rr cos theta`). Use it when you know an equation and want where
   the course states or derives it; `search_courses` finds the words around
   it. Each match gives how close it is (1 the same), its LaTeX, its page and
-  the ids `get_file` and `get_pdf_pages` take. Formulas within a line of text
-  are not in it.
+  the ids `get_file` and `get_pdf_pages` take. Pass `org_unit_id` with a
+  `topic_id` or `linked` path to keep to one PDF. Formulas within a line of
+  text are not in it.
 - `list_assignments(org_unit_id)` — assignment folders with due and closing dates.
 - `list_announcements(org_unit_id)` — course announcements, newest first,
   each headed by its id and followed by `Attachment [file_id]` lines for any

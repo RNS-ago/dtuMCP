@@ -59,6 +59,17 @@ def test_search_courses():
         assert got.startswith("2 matches:"), got
         assert got.index("[1] Slides (PDF, page 1)") < got.index("[2] Book (PDF, page 3; also pages 2, 4)"), got
         assert "org_unit_id 326400, topic_id 13" in got and "02249 Hard Problems, Fall 2026 › Week 1" in got, got
+        # topic_id keeps to one file, and needs its course
+        got = mod.search_courses("hamilton cycle", 2249, topic_id=11)
+        assert got.startswith("1 match:") and "[1] Book" in got, got
+        assert mod.search_courses("stripes", 326400, topic_id=11).startswith('No matches for "stripes" in topic 11 of course 326400')
+        for bad, said in (({"topic_id": 11}, "pass its org_unit_id"), ({"org_unit_id": 2249, "topic_id": 99}, "No topic 99"),
+                          ({"org_unit_id": 2249, "topic_id": 12}, "'Old' is marked broken")):
+            try:
+                mod.search_courses("x", **bad)
+                raise AssertionError(bad)
+            except RuntimeError as e:
+                assert said in str(e), e
         got = mod.search_courses("3sat hamilton")
         assert got.startswith("1 with every word, then 2 with some of them"), got
         assert "unit_id 5 (unit_info)" in got and "lacks: hamilton" in got, got
@@ -168,6 +179,7 @@ def test_search_formulas():
         got = mod.search_formulas("\\sigma", 41526)
         assert got.startswith("2 formulas like it") and "page 3" in got, got
         assert mod.search_formulas("zeta", 41526).startswith("No formula like")
+        assert mod.search_formulas("\\sigma", 41526, topic_id=11).startswith("2 formulas like it")
 
 
 def test_search_figures():
@@ -180,7 +192,8 @@ def test_search_figures():
         (root / "_course-326212.json").write_text(json.dumps({
             "ou": 326212, "name": "41526 Fracture", "saved": "x", "news": [],
             "modules": [{"ModuleId": 5, "Title": "Week 1", "Topics": [{"TopicId": 11, "Title": "Exam"}]}],
-            "files": {"11": "Week 1/exam.pdf"}, "linked": {"u": "_linked/notes.pdf"},
+            "files": {"11": "Week 1/exam.pdf"}, "linked": {f"{mod.BASE}/content/enforced/x/notes.pdf": "_linked/notes.pdf",
+                                                          f"{mod.BASE}/content/enforced/x/exam.pdf": "Week 1/exam.pdf"},
             "marks": {"11": {"figures": [[1, "Figure", "Figure 1: Long beam with a crack", "p1-1.jpg"],
                                          [2, "Chart", "", "p2-1.jpg"]]},
                       "_linked/notes.pdf": {"figures": [[4, "Chart", "Stress near the tip", "p4-1.jpg"]]}}}))
@@ -193,6 +206,13 @@ def test_search_figures():
         got = mod.search_courses("stress tip", kind="figure")
         assert got.startswith("1 match:") and f"picture: {root / '_linked/notes.pdf.figures/p4-1.jpg'}" in got, got
         assert 'linked="_linked/notes.pdf"' in got, got
+        # linked keeps to that file and its figures, as a hit gives its path
+        assert mod.search_courses("stress tip", 326212, linked="_linked/notes.pdf").startswith("1 match:")
+        assert mod.search_courses("stress tip", 326212, topic_id=11).startswith("No matches")
+        # or the link itself, as get_file takes it
+        assert mod.search_courses("stress tip", 326212, linked=f"{mod.BASE}/content/enforced/x/notes.pdf").startswith("1 match:")
+        # one that is a topic's file is searched as that topic
+        assert "[1] Exam (PDF" in mod.search_courses("loaded", 326212, linked=f"{mod.BASE}/content/enforced/x/exam.pdf")
         # one without a caption is not an item; the PDF itself still is
         assert "Chart on page 2" not in mod.search_courses("chart page")
         # nor is one found by its PDF's title or units: by its caption alone

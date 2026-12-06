@@ -310,7 +310,8 @@ def download_term(term: str = "", force: bool = False, ctx: Context | None = Non
 
 
 @_tool
-def search_courses(query: str, org_unit_id: int | str = 0, limit: int = 15, kind: str | list[str] = "") -> str:
+def search_courses(query: str, org_unit_id: int | str = 0, limit: int = 15, kind: str | list[str] = "",
+                   topic_id: int = 0, linked: str = "") -> str:
     """Search the downloaded courses for words: titles, unit text, announcements
     and the text inside files, a PDF's page by page. Use it to find where
     something is covered before reading files one by one.
@@ -339,13 +340,16 @@ def search_courses(query: str, org_unit_id: int | str = 0, limit: int = 15, kind
     extension), linked (a file the pages link to), link, video, or figure
     (a PDF's figure, found by its caption, with its page and the path of
     its picture). Left out, every kind.
+    topic_id or linked, as get_file takes them, with org_unit_id, limits
+    it to that one file and its figures: where in it the words are, page by page.
     Only downloaded courses are searched; download_course adds one.
     """
-    return _search_answer(query, org_unit_id, limit, kind)[0]
+    return _search_answer(query, org_unit_id, limit, kind, topic_id, linked)[0]
 
 
 @_tool
-def search_formulas(query: str, org_unit_id: int | str = 0, limit: int = 10) -> str:
+def search_formulas(query: str, org_unit_id: int | str = 0, limit: int = 10,
+                    topic_id: int = 0, linked: str = "") -> str:
     """Search the downloaded courses' displayed formulas for one like query:
     the equations set apart on PDF pages, read from the page image. Use it
     to find where an equation is stated or derived, when its symbols matter
@@ -360,8 +364,10 @@ def search_formulas(query: str, org_unit_id: int | str = 0, limit: int = 10) -> 
     Formulas within a line of text are not here.
     org_unit_id limits it to one course (an org unit id or a DTU course
     number); left out, every downloaded course. limit is at most 50.
+    topic_id or linked, as get_file takes them, with org_unit_id, limits
+    it to that one PDF.
     """
-    return _formula_answer(query, org_unit_id, limit)
+    return _formula_answer(query, org_unit_id, limit, topic_id, linked)
 
 
 @_tool

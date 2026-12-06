@@ -346,16 +346,22 @@ def _link_note(copy: dict, page: Path | None = None):
     return note
 
 
-def _linked_file(copy: dict, linked: str) -> Path:
-    """The saved copy of a file the course's pages link to, by the linked="..."
-    path search_courses and page text give, or by the link itself. Only files
-    the copy lists: the path is never joined on unchecked."""
+def _linked_path(copy: dict, linked: str) -> str:
+    """The linked="_linked/..." path of a file the course's pages link to, by
+    that path, as search_courses and page text give it, or by the link
+    itself. Only files the copy lists."""
     links, want = copy.get("linked") or {}, linked.strip()
     saved = want if want in set(links.values()) else links.get(_d2l_file(want) or "")
     if saved is None:
         raise RuntimeError(f"No linked file {linked!r} in that course. search_courses and the "
                            'text of its pages give them as linked="_linked/...".')
-    return copy["root"] / saved
+    return saved
+
+
+def _linked_file(copy: dict, linked: str) -> Path:
+    """The saved copy of a file the course's pages link to (_linked_path):
+    the path is never joined on unchecked."""
+    return copy["root"] / _linked_path(copy, linked)
 
 
 def _relink(html: str, page: Path, linked: dict) -> str:
