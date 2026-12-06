@@ -575,7 +575,7 @@ def test_scanned_pages(tmp_path):
         found = {2: [((40, 100, 220, 130), r"K_I=\sigma\sqrt{\pi a}"), ((40, 150, 220, 170), r"b=2\qquad (3.2)")], 3: []}
         read = {2: [((40, 50, 300, 62), "The stress intensity factor costs $$5"), ((60, 108, 200, 122), "KI = o Vna"),
                     ((240, 106, 270, 120), "(3.1)"), ((240, 154, 270, 166), "( 3.2)"), ((40, 200, 260, 212), "for a crack in a large plate.")], 3: []}
-        mod._reader = lambda path, n, figures=(): lambda sentences=(): found[n]
+        mod._reader = lambda path, n, figures=(), blocks=None: lambda sentences=(): found[n]
         mod._scan_lines = lambda path, n: read[n]
         scan = tmp_path / "scan.pdf"
         scan.write_bytes(b"%PDF fake")
@@ -588,6 +588,16 @@ def test_scanned_pages(tmp_path):
     # A book's two pages scanned as one: the left page first, each page top to bottom
     spread = [((450, 50, 600, 70), "c"), ((80, 100, 300, 120), "a"), ((100, 300, 250, 320), "b"), ((460, 200, 590, 220), "d")]
     assert [text for _, text in mod._reading_order(spread)] == ["a", "b", "c", "d"]
+    # A figure's marker goes in reading order on a line of its own, and the
+    # labels in it go; a table's lines are its content and stay.
+    lines = [((40, 50, 300, 62), "Geometry of the strip"), ((60, 120, 90, 130), "u=0"), ((95, 100, 300, 112), "2h"),
+             ((60, 300, 200, 312), "Geometry function for case 2."), ((60, 410, 200, 420), "a 1.0 0.9")]
+    figures = [((50, 80, 320, 280), "[Chart: p3-1.jpg]"), ((50, 400, 320, 440), "[Table: p3-2.jpg]")]
+    assert mod._scan_text(lines, [], figures) == ("Geometry of the strip\n[Chart: p3-1.jpg]\nGeometry function for case 2.\n"
+                                                  "[Table: p3-2.jpg]\na 1.0 0.9"), mod._scan_text(lines, [], figures)
+    # get_file marks a figure only once: a scan's text has its marker already
+    assert mod._numbered_pages("x\f", {"figures": [[1, "Chart", "", "p1-1.jpg"]]}, {"1": "[Chart: p1-1.jpg]\nlabel"}) == \
+        ["[Page 1]\n[Chart: p1-1.jpg]\nlabel"]
 
 
 def test_drawn_brackets_and_svg_figures():
@@ -680,3 +690,45 @@ def test_rotated(tmp_path):
     except ValueError as e:
         assert "it has 2 pages, not page 3" in str(e)
     assert mod._rotated(plain.replace(b"/Root 1 0 R", b"/Root 1 0 R /Encrypt 9 0 R"), {1: 90}).endswith(b"%%EOF\n")
+
+
+def test_with_figure():
+    # Marked before the line its caption starts on, when the text has it;
+    # else last, with the caption; a short caption may be a sentence's: last.
+    page = "Intro\nSee Figure 2 below.\n  Figure 2: Stress near   the\ncrack tip\nMore"
+    got = mod._with_figure(page, "Figure", "Figure 2: Stress near the crack tip", "p1-1.jpg")
+    assert got == "Intro\nSee Figure 2 below.\n[Figure: p1-1.jpg]\n  Figure 2: Stress near   the\ncrack tip\nMore", got
+    assert mod._with_figure("Text\n", "Chart", "Not on the page here", "c.jpg") == "Text\n[Chart: c.jpg — Not on the page here]"
+    assert mod._with_figure("See Figure 2.\n", "Figure", "Figure 2", "f.jpg") == "See Figure 2.\n[Figure: f.jpg — Figure 2]"
+    assert mod._with_figure("Slide\n", "Figure", "", "f.jpg") == "Slide\n[Figure: f.jpg]"
+    got = mod._numbered_pages("one\ftwo\f", {"images": [2], "figures": [[2, "Figure", "", "p2-1.jpg"]]})
+    assert got == ["[Page 1]\none", "[Page 2, has images]\ntwo\n[Figure: p2-1.jpg]"], got
+
+
+def test_figure_pages(tmp_path, monkeypatch):
+    # Every page laid out once, its figures cut out into the folder beside the
+    # PDF, made afresh, with their captions' words; none when the model is off.
+    from dtumcp import layout
+    pdf = tmp_path / "x.pdf"
+    pdf.write_bytes(_two_pages())
+    folder = tmp_path / "x.pdf.figures"
+    folder.mkdir()
+    (folder / "old.jpg").write_bytes(b"stale")
+    monkeypatch.setattr(layout, "_loaded", lambda: ("session", []))
+    seen = []
+    monkeypatch.setattr(layout, "_layout", lambda image: seen.append(image.size) or [
+        ("image", (20, 20, 90, 150), .9), ("figure_title", (10, 160, 90, 180), .9)])
+    words = [(0.0, [(10 * 72 / 150, 165 * 72 / 150, 40 * 72 / 150, 175 * 72 / 150, "Fig."),
+                    (50 * 72 / 150, 165 * 72 / 150, 80 * 72 / 150, 175 * 72 / 150, "1")])]
+    steps = []
+    from dtumcp import textocr  # a caption the text layer has none of is read off the image
+    monkeypatch.setattr(textocr, "read_box", lambda image, box: "Fig. 2 drawn" if seen[-1] == image.size and len(seen) == 2 else "")
+    found, layouts, placed = mod._figure_pages(pdf, 2, words, lambda: steps.append(1))
+    assert found == [[1, "Figure", "Fig. 1", "p1-1.jpg"], [2, "Figure", "Fig. 2 drawn", "p2-1.jpg"]], found
+    assert placed[1] == [((20 * 72 / 150, 20 * 72 / 150, 90 * 72 / 150, 150 * 72 / 150), "[Figure: p1-1.jpg]")], placed
+    assert sorted(p.name for p in folder.iterdir()) == ["p1-1.jpg", "p2-1.jpg"]
+    assert set(layouts) == {1, 2} and len(seen) == 2 and len(steps) == 2
+    from PIL import Image
+    assert Image.open(folder / "p1-1.jpg").size == (70 + 2 * mod.PAD, 130 + 2 * mod.PAD)
+    monkeypatch.setattr(layout, "_loaded", lambda: None)
+    assert mod._figure_pages(pdf, 2, words) == ([], {}, {}) and not folder.exists()

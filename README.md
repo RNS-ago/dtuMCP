@@ -327,6 +327,22 @@ What an agent can call. Each also runs from the [command line](#command-line).
   - *hidden text left out*: sentences set at size 0, which no reader sees,
     such as a course's planted instructions to catch AI help. They are taken
     out of the page's text and of search.
+- **Figures are marked where they stand.** The layout model (below) looks
+  at every page, drawn at 150 dpi. Each image or chart covering at least
+  0.5% of the page, and each table with no text layer in it (a picture of
+  a table), goes in the text as `[Figure: p3-1.jpg]`, `[Chart: …]` or
+  `[Table: …]`. The marker sits on its own line before the figure's
+  caption when the text has the caption, or last on the page otherwise,
+  with the caption. The file is the figure cut out of the page as a JPEG,
+  in a folder beside the PDF (`Lecture01.pdf.figures/`), which `get_file`
+  names. That is about 70 KB a figure, against about 2k tokens for the
+  page from `get_pdf_pages`. The pass costs about 1 s a page, and math
+  pages reuse its layout. A caption is the text layer's words in the
+  layout's caption box; one set in a picture, or on a scan, is read off
+  the image by the text recogniser. On a scan, the markers go in reading
+  order, and the OCR'd ticks and labels inside a figure are left out of
+  the text. `search_courses` finds a figure by its caption alone, as an
+  item of kind `figure` that gives its page and the path of its picture.
 
   These are worked out once per PDF while a course downloads (a few seconds
   for a long deck) and kept in its `_course-<id>.json`; a copy saved before

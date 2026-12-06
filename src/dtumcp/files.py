@@ -17,7 +17,7 @@ from .app import BASE, DOWNLOADS, LE, LP
 from .text import TEXT_LIMIT, _html_text, _ooxml_text, _pdf_text, _sheet_text
 from .client import _paged
 from .courses import _topic_fetch
-from .pdfmath import MATH_FIGURES, MATH_NOTATION, _from_tex, _math_text, _poppler, _numbered_pages, _page_marks, _save
+from .pdfmath import FIGURE_NOTE, FIGURES, MATH_FIGURES, MATH_NOTATION, _from_tex, _math_text, _poppler, _numbered_pages, _page_marks, _save
 
 
 def _blocks(result) -> list[dict]:
@@ -134,12 +134,14 @@ def _file_text(content: bytes, ctype: str, name: str, title, path: Path | None =
                 f"[Text of {name}{span}. The PDF itself is at {path}. Figures do "
                 f"not survive extraction, and mathematical notation "
                 f"{'only roughly' if rebuilt else 'does not either'}: open it, or "
-                f"see those pages with get_pdf_pages. A page "
+                f"see those pages with get_pdf_pages. "
+                f"{FIGURE_NOTE.format(folder=path.with_name(path.name + FIGURES)) if (marks or {}).get('figures') else ''}A page "
                 f"heading says when the page has images, a drawing, math, "
                 f"unreadable symbols (a font its text cannot name, so look at "
                 f"the page for those) or no text layer, read by OCR (a scan: its "
                 f"words and formulas were read from its image by models, which can "
-                f"misread a word or a symbol, and its figures are lost, so look at "
+                f"misread a word or a symbol, "
+                f"{'' if (marks or {}).get('figures') else 'and its figures are lost, '}so look at "
                 f"the page before quoting it); "
                 f"a figure of level and upright lines alone (a grid, a "
                 f"table) is not marked.{MATH_NOTATION if rebuilt else ''}"

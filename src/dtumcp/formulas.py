@@ -378,10 +378,11 @@ def _detect(image) -> list:
     return sorted(boxes, key=lambda b: (b[1], b[0]))
 
 
-def _found(image, sentences=(), maths=()) -> list:
+def _found(image, sentences=(), maths=(), blocks=None) -> list:
     """The displayed formulas on a page image, as boxes in its pixels (left,
-    top, right, bottom), top to bottom: the layout model's (layout._layout)
-    and the detector's (_detect).
+    top, right, bottom), top to bottom: the layout model's (layout._layout,
+    or blocks, its blocks of this image worked out already) and the
+    detector's (_detect).
 
     The detector's in a block the layout takes for a picture by PICTURE are
     left out, as labels in a figure, unless the text layer's math (maths,
@@ -408,7 +409,7 @@ def _found(image, sentences=(), maths=()) -> list:
     0.21 of the 21 labels and figures."""
     from . import layout
 
-    blocks = layout._layout(image)
+    blocks = layout._layout(image) if blocks is None else blocks
     pictures = [box for kind, box, _ in blocks if kind in layout.PICTURES]
     detected = _detect(image)
     sentences, maths = ([tuple(v * DPI / 72 for v in b) for b in boxes] for boxes in (sentences, maths))
@@ -515,11 +516,12 @@ def _on_figure(box: tuple, figures) -> bool:
     return covered.mean() > FIGURE_SHARE
 
 
-def _reader(pdf: Path, page: int, figures=()):
+def _reader(pdf: Path, page: int, figures=(), blocks=None):
     """For _rebuild_page: a function giving the page's displayed formulas
     as (box in points as (left, top, right, bottom), LaTeX): found by the
     layout and the detector on the page rendered at DPI, told apart by the text layer's sentences and math (maths, boxes in points) (_found), less those on a figure (_on_figure,
     figures being the page's figure paths' boxes in points), each box grown to its ink (_grown),
+    blocks being the page's layout if worked out already (_found),
     the words of sentences given (boxes in points) that lie mostly above or
     below the detector's box, as the line above a formula on a slide that
     the box cuts into, painted out of it, and read, as cut and, when that gives nothing that holds together
@@ -546,7 +548,7 @@ def _reader(pdf: Path, page: int, figures=()):
                 image = Image.open(Path(tmp) / "page.ppm").convert("RGB")
             grey = np.asarray(image.convert("L"), dtype=np.int16)
             background = float(np.median(grey))  # the page's: mostly paper
-            for box in _found(image, sentences, maths):
+            for box in _found(image, sentences, maths, blocks):
                 if _on_figure(tuple(v * 72 / DPI for v in box), figures):
                     continue
                 x0, y0, x1, y1 = _grown(grey, tuple(round(v) for v in box), background)

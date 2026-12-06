@@ -47,3 +47,18 @@ def test_decode():
 def test_read_off():
     # The models off (DTU_FORMULA_OCR=0, as in the tests): nothing read, no download
     assert mod._scan_lines("x.pdf", 1) == []
+
+
+def test_read_box(monkeypatch):
+    # The box goes on a white page of at least MIN_SIDE a side, unscaled, and
+    # its lines come back as one, top to bottom, left to right.
+    from PIL import Image
+    from dtumcp import textocr
+    seen = []
+    monkeypatch.setattr(textocr, "_loaded", lambda: ("detector", "recogniser", []))
+    monkeypatch.setattr(textocr, "_read_image", lambda image: seen.append(image.size) or [
+        ((0, 30, 50, 40), "tip"), ((60, 2, 90, 12), "crack"), ((0, 1, 50, 11), "Fig. 3"), ((55, 31, 90, 41), "field")])
+    assert textocr.read_box(Image.new("RGB", (900, 600), "white"), (100, 100, 900, 140)) == "Fig. 3 crack tip field"
+    assert seen == [(804, textocr.MIN_SIDE)], seen  # 4 px round the box, cut at the image's edge
+    monkeypatch.setattr(textocr, "_loaded", lambda: None)
+    assert textocr.read_box(Image.new("RGB", (10, 10)), (0, 0, 5, 5)) == ""

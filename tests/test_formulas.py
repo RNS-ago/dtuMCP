@@ -314,3 +314,25 @@ def test_spelled():
     runs = [{"text": "if c1 ≠ c2 then return 1"}, {"text": "KeyGen() Keys Kept"}]
     assert mod._spelled(r"\mathrm{if~lhen~return}\,\mathsf{KeyGer}()\,\mathrm{Keps}\,\mathrm{thin}", runs) == \
         r"\mathrm{if~then~return}\,\mathsf{KeyGen}()\,\mathrm{Keps}\,\mathrm{then}"
+
+
+def test_figures():
+    # Images and charts over SMALL of the page, and tables the text layer has
+    # no words in (a picture of one), in reading order; each with the caption
+    # nearest above or below it and across from it, unless a table is nearer.
+    from dtumcp import layout
+    blocks = [("image", (0, 0, 5, 5), .9),  # an icon
+              ("image", (100, 100, 500, 400), .9), ("figure_title", (100, 410, 500, 430), .9),
+              ("chart", (600, 100, 900, 400), .9),  # its caption is not across from it, nor too far
+              ("figure_title", (100, 900, 500, 920), .9),
+              ("table", (100, 500, 500, 600), .9), ("figure_title", (100, 470, 500, 490), .9),
+              ("table", (600, 500, 900, 600), .9)]
+    words = [(610, 510, 650, 520, "a"), (660, 510, 700, 520, "b"), (710, 510, 750, 520, "c")]
+    got = layout._figures(blocks, (1000, 1000), words)
+    assert got == [("Figure", (100, 100, 500, 400), (100, 410, 500, 430)), ("Chart", (600, 100, 900, 400), None),
+                   ("Table", (100, 500, 500, 600), (100, 470, 500, 490))], got
+    # a caption a table that is text is nearer to goes with neither
+    blocks = [("image", (100, 100, 500, 400), .9), ("table", (100, 450, 500, 600), .9),
+              ("figure_title", (100, 430, 500, 445), .9)]
+    words = [(110 + 40 * i, 460, 140 + 40 * i, 470, "w") for i in range(5)]
+    assert layout._figures(blocks, (1000, 1000), words) == [("Figure", (100, 100, 500, 400), None)]

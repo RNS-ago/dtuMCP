@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unicodedata
@@ -25,7 +26,7 @@ DOLLARS = re.compile(r"\$(?=\$)")
 def _numbered_pages(text: str, marks: dict | None = None, rebuilt: dict | None = None) -> list[str]:
     """pdftotext's output, a page each, headed [Page n] and with what
     _page_marks found on it, as [Page n, has images, drawing, math, unreadable
-    symbols]. pdftotext ends every page with a form feed, which says nothing to
+    symbols], and its figures marked (_with_figure). pdftotext ends every page with a form feed, which says nothing to
     a reader. Only the last one goes: the ones before it may close blank pages,
     which still count."""
     pages = [DOLLARS.sub("$ ", page) for page in text.removesuffix("\f").split("\f")]
@@ -48,10 +49,29 @@ def _numbered_pages(text: str, marks: dict | None = None, rebuilt: dict | None =
             label = "hidden text left out" if whole or inline else "hidden text it could not take out"
             if label not in on.get(n, []):
                 on.setdefault(n, []).append(label)
+    for n, name, caption, file in (marks or {}).get("figures", ()):
+        if 0 < n <= len(pages) and f"[{name}: {file}]" not in pages[n - 1]:  # a scan's text has it in place
+            pages[n - 1] = _with_figure(pages[n - 1], name, caption, file)
     return [
         f"[Page {n}{', has ' + ', '.join(on[n]) if n in on else ''}]\n{page.strip(chr(10))}"
         for n, page in enumerate(pages, 1)
     ]
+
+
+def _with_figure(page: str, name: str, caption: str, picture: str) -> str:
+    """A page's text with a figure marked as [name: picture], its file in the
+    folder beside the PDF (FIGURES), on its own line
+    before the line its caption starts on, when the text has the caption's
+    first words (CAPTION_WORDS of them, at least); otherwise last, with the
+    caption, as a scan's, whose text the layout's caption box may cut across."""
+    first = caption.split()[:6]
+    if len(first) >= CAPTION_WORDS and (found := re.search(r"(?m)^.*?" + r"\s+".join(map(re.escape, first)), page)):
+        return f"{page[:found.start()]}[{name}: {picture}]\n{page[found.start():]}"
+    return f"{page.rstrip(chr(10))}\n[{name}: {picture}{f' — {caption}' if caption else ''}]"
+
+
+PAD = 12  # pixels round a figure's box, cut out with it: the layout's box can cut an axis's label (_figure_pages)
+CAPTION_WORDS = 3  # a shorter caption, as "Figure 3", can be a sentence's too: the marker goes last (_with_figure)
 
 
 def _poppler(*args, timeout: int = 120) -> str:
@@ -69,7 +89,7 @@ def _poppler(*args, timeout: int = 120) -> str:
 def _page_marks(path: Path, step=lambda: None) -> dict:
     """What a PDF's pages hold that its text loses, as page numbers under
     images, drawing, math and symbols (text in a font with no usable character
-    map, see _unmapped_fonts). Worked out when a course downloads and kept in
+    map, see _unmapped_fonts), and its figures (_figure_pages). Worked out when a course downloads and kept in
     its record, since the drawing pass takes seconds on a long PDF. A poppler
     tool that is missing leaves its kind out. The math pages' formulas are
     rebuilt on the way (_write_math_text), from the same poppler output.
@@ -83,10 +103,14 @@ def _page_marks(path: Path, step=lambda: None) -> dict:
 
 def _math_count(path: Path) -> int:
     """How many pages _page_marks will read formulas on in a PDF, for its
-    progress: its math pages and its scans."""
+    progress: its math pages and its scans, and every page once more when
+    the layout model looks for its figures (_figure_pages)."""
+    from . import layout
+
     try:
         math, pages = _math_pages(_poppler("pdftohtml", "-enc", "UTF-8", "-xml", "-i", "-stdout", "-q", path))
-        return len(math | _scanned(path, _picture_pages(_poppler("pdfimages", "-list", path, timeout=60), pages)))
+        return len(math | _scanned(path, _picture_pages(_poppler("pdfimages", "-list", path, timeout=60), pages))) \
+            + (pages if layout._loaded() is not None else 0)
     except Exception:  # as _page_marks: an odd PDF counts none
         return 0
 
@@ -117,13 +141,17 @@ def _marks(path: Path, step=lambda: None) -> dict:
         drawing, rules, width, delimiters, figures = _drawing_pages(svg) if svg.exists() else (set(), [], 0.0, [], [])
     images = _picture_pages(_poppler("pdfimages", "-list", path, timeout=60), pages)
     scans = _scanned(path, images)
-    words = _word_boxes(_poppler("pdftotext", "-enc", "UTF-8", "-bbox", path, "-")) if math else []
+    words = _word_boxes(_poppler("pdftotext", "-enc", "UTF-8", "-bbox", path, "-"))
+    try:
+        shown, layouts, placed = _figure_pages(path, pages, words, step)
+    except Exception:  # as _page_marks: no figures marked, the rest still counts
+        shown, layouts, placed = [], {}, {}
     # Only TeX draws every formula as text: Word's and PowerPoint's, through Distiller,
     # can come out as outlines, which _on_figure would take for a figure.
     if not _from_tex(path):
         figures = []
     try:
-        _write_math_text(path, xml, math, rules, width, delimiters, words, figures, step, scans)
+        _write_math_text(path, xml, math, rules, width, delimiters, words, figures, step, scans, layouts, placed)
     except OSError:  # no rebuilt math beside the PDF; its marks still count
         pass
     try:
@@ -135,7 +163,56 @@ def _marks(path: Path, step=lambda: None) -> dict:
               ("scanned", scans)) if found}
     if hidden := _hidden_text(xml):
         marks["hidden"] = hidden
+    if shown:
+        marks["figures"] = shown
     return marks
+
+
+def _figure_pages(path: Path, pages: int, words: list, step=lambda: None) -> tuple[list, dict, dict]:
+    """The figures of a PDF's pages (layout._figures), each cut out of its
+    page's image at formulas.DPI into a JPEG in the folder beside the PDF
+    (FIGURES), made afresh: as [page, name, caption, file], the caption as
+    the text layer has it (words, _word_boxes's), or as textocr reads it off
+    the image when the layer has none of it there; each page's layout
+    (layout._layout) by page number, so _write_math_text does not work it out
+    again; and each page's figures as (box in points, marker), for a scan's
+    text (_scan_text). None when the layout model is off. step() is called
+    after each page."""
+    from PIL import Image
+
+    from . import layout, textocr
+    from .formulas import DPI
+
+    folder = path.with_name(path.name + FIGURES)
+    shutil.rmtree(folder, ignore_errors=True)
+    found, layouts, placed = [], {}, {}
+    if not pages or layout._loaded() is None:
+        return found, layouts, placed
+    inside = lambda b, box: box[0] <= (b[0] + b[2]) / 2 <= box[2] and box[1] <= (b[1] + b[3]) / 2 <= box[3]
+    with tempfile.TemporaryDirectory() as tmp:
+        for n in range(1, pages + 1):
+            try:
+                subprocess.run(["pdftoppm", "-r", str(DPI), "-f", str(n), "-l", str(n), "-singlefile",
+                                str(path), str(Path(tmp) / "page")], capture_output=True, check=True, timeout=60)
+                image = Image.open(Path(tmp) / "page.ppm").convert("RGB")
+            except (OSError, subprocess.SubprocessError):  # a page pdftoppm cannot render has no figures marked
+                step()
+                continue
+            layouts[n] = blocks = layout._layout(image)
+            boxes = [(*(v * DPI / 72 for v in b[:4]), b[4]) for b in (words[n - 1][1] if n <= len(words) else ())]
+            for i, (name, box, caption) in enumerate(layout._figures(blocks, image.size, boxes), 1):
+                folder.mkdir(exist_ok=True)
+                file = f"p{n}-{i}.jpg"
+                image.crop((max(0, round(box[0]) - PAD), max(0, round(box[1]) - PAD),
+                            min(image.width, round(box[2]) + PAD), min(image.height, round(box[3]) + PAD))
+                           ).save(folder / file, quality=85)
+                text = " ".join(b[4] for b in boxes if caption and inside(b, caption))
+                if caption and not text:  # set in a picture, or on a scan: read off the image
+                    text = textocr.read_box(image, caption)
+                found.append([n, name, text, file])
+                placed.setdefault(n, []).append((tuple(v * 72 / DPI for v in box), f"[{name}: {file}]"))
+            step()
+    return found, layouts, placed
 
 
 def _hidden_text(xml: str) -> list:
@@ -649,6 +726,12 @@ PRIMES = ("′", "′′", "″", "‴")  # set beside their letter, never as sc
 DELIMITER_PIECES = set("⎛⎜⎝⎞⎟⎠⎡⎢⎣⎤⎥⎦⎧⎨⎩⎪⎫⎬⎭⎮⏐")
 ACCENTS = (("¯", "̄"), ("˜", "̃"), ("ˆ", "̂"), ("˙", "̇"))
 MATH_TEXT = ".math.json"  # beside a PDF: its math pages' rebuilt text
+FIGURES = ".figures"  # beside a PDF: a folder of its figures, cut out of its pages (_figure_pages)
+MARKER = re.compile(r"\[(?:Figure|Chart|Table): [^\]\n]*\]")  # a figure's, as _with_figure and _scan_text write it
+# for a PDF with figures marked (_with_figure), with the folder of their pictures
+FIGURE_NOTE = ("A figure, chart or table that is a picture is marked where it stands, as [Figure: file], "
+               "[Chart: file] or [Table: file], before its caption; the file, in {folder}, is that figure "
+               "cut out of the page, to open when the figure matters. ")
 MATH_NOTATION = (" On pages with math, formulas are written out from their layout: x_{i} is a "
                  "subscript, x^{2} a superscript, (a)/(b) a fraction, ∑_{i=1}^{n} a sum with its limits. "
                  "A displayed formula between $$ and $$ is LaTeX read from the page's image by a model: "
@@ -1187,7 +1270,8 @@ def _word_boxes(bbox: str) -> list:
 
 
 def _write_math_text(path: Path, xml: str, math: set, rules: list, width: float, delimiters: list = (),
-                     words: list = (), figures: list = (), step=lambda: None, scans=()) -> None:
+                     words: list = (), figures: list = (), step=lambda: None, scans=(), layouts=None,
+                     placed=None) -> None:
     """Rebuild the math pages of a PDF (_rebuild_page) and keep them in a file
     beside it, for _numbered_pages. A page whose rebuild has fewer letters
     than pdftotext's text is left out: pdftohtml skips text it cannot place,
@@ -1196,8 +1280,11 @@ def _write_math_text(path: Path, xml: str, math: set, rules: list, width: float,
     _word_boxes's, figures _drawing_pages's figure boxes; step() is called
     after each math page. A scanned page (scans, _scanned) has no text to
     rebuild: its words are read from its image (textocr) and its displayed
-    formulas as on a rebuilt page (_scan_text)."""
+    formulas as on a rebuilt page (_scan_text). layouts are the pages' layouts
+    worked out already (_figure_pages), by page number, and placed their
+    figures, which a scan's text marks in place (_scan_text)."""
     side = path.with_name(path.name + MATH_TEXT)
+    layouts, placed = layouts or {}, placed or {}
     pages = {}
     try:
         root = ET.fromstring(xml) if math and width else None
@@ -1227,12 +1314,12 @@ def _write_math_text(path: Path, xml: str, math: set, rules: list, width: float,
                 text = rebuild()
                 # the letters are counted before the displayed formulas are read: \sigma has no σ
                 if text and sum((letters(plain[n - 1]) - letters(text)).values()) < 2:
-                    read = _reader(path, n, figures[n - 1] if n <= len(figures) else ())
+                    read = _reader(path, n, figures[n - 1] if n <= len(figures) else (), layouts.get(n))
                     pages[str(n)] = rebuild(read) if read else text
             step()
     for n in sorted(set(scans) - set(math)):
-        read = _reader(path, n)
-        if text := _scan_text(_scan_lines(path, n), read() if read else []):
+        read = _reader(path, n, (), layouts.get(n))
+        if text := _scan_text(_scan_lines(path, n), read() if read else [], placed.get(n, ())):
             pages[str(n)] = text
         step()
     if pages:
@@ -1241,20 +1328,27 @@ def _write_math_text(path: Path, xml: str, math: set, rules: list, width: float,
         side.unlink(missing_ok=True)
 
 
-def _scan_text(lines: list, found: list) -> str:
+def _scan_text(lines: list, found: list, figures=()) -> str:
     """A scanned page's text from its image: the lines textocr read ((box,
     text)), but those whose middle lies in a displayed formula's box (found,
-    formulas._reader), and the formulas as $$LaTeX$$; in reading order
-    (_reading_order), a row's pieces left to right on one line, as an
-    equation number beside its formula; one that formula's LaTeX holds
-    already, as \\qquad (2.25), is left out."""
+    formulas._reader) or a figure's (figures, (box, marker) as _figure_pages
+    gives them: its labels and ticks; a table's are its content and stay),
+    the formulas as $$LaTeX$$ and the figures' markers, each on a line of
+    its own; in reading order (_reading_order), a row's pieces left to right
+    on one line, as an equation number beside its formula; one that
+    formula's LaTeX holds already, as \\qquad (2.25), is left out."""
     def within(box, formula):
         x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
         return formula[0] <= x <= formula[2] and formula[1] <= y <= formula[3]
-    pieces = [(box, DOLLARS.sub("$ ", text)) for box, text in lines if not any(within(box, f) for f, _ in found)]
+    drawn = [f for f, marker in figures if not marker.startswith("[Table:")]
+    pieces = [(box, DOLLARS.sub("$ ", text)) for box, text in lines
+              if not any(within(box, f) for f in [f for f, _ in found] + drawn)]
+    markers = {marker for _, marker in figures}
     rows = []  # [top, bottom, pieces]
-    for box, text in _reading_order(pieces + [(box, f"$${latex}$$") for box, latex in found]):
-        if rows and rows[-1][0] <= (box[1] + box[3]) / 2 <= rows[-1][1]:
+    for box, text in _reading_order(pieces + [(box, f"$${latex}$$") for box, latex in found] + list(figures)):
+        if text in markers:  # a line of its own, which nothing joins
+            rows.append([float("inf"), float("-inf"), [(box, text)]])
+        elif rows and rows[-1][0] <= (box[1] + box[3]) / 2 <= rows[-1][1]:
             rows[-1][2].append((box, text))
         else:
             rows.append([box[1], box[3], [(box, text)]])

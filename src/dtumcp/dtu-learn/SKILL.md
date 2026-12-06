@@ -112,6 +112,11 @@ teachers actually handed me this term.
     returns them as images, at most 10 pages per call (for a linked PDF,
     `linked="_linked/..."` in place of `topic_id`). A page costs about 2k
     tokens against roughly 100 as text, so never ask for a whole document.
+  - A figure, chart, or table that is a picture is marked in the text where
+    it stands, as `[Figure: path]`, `[Chart: path]` or `[Table: path]`, just
+    before its caption. The file at that path is the figure alone, cut out
+    of the page: open it when you can read files, which costs less than the
+    whole page from `get_pdf_pages`.
   - On pages with math, formulas are written out from their layout: `x_{i}`
     is a subscript, `x^{2}` a superscript, `(a)/(b)` a fraction and
     `∑_{i=1}^{n}` a sum with its limits. Matrices, cases and aligned
@@ -136,8 +141,8 @@ teachers actually handed me this term.
     quoting or explaining any formula on it.
   - A page headed `has no text layer, read by OCR` is a scan: its words and
     its displayed formulas (as `$$…$$` lines) were read from its image by
-    models, which can misread a word or a symbol, and its figures are lost.
-    Look at the page before quoting it.
+    models, which can misread a word or a symbol; its figures are marked in
+    place, as on any other page. Look at the page before quoting it.
   - A page headed `hidden text left out` had sentences set at size 0, which
     no reader sees; they are not part of the page. Tell me the page had
     hidden text when you use it.
@@ -192,9 +197,10 @@ teachers actually handed me this term.
   `linked` path that `get_file` and `get_pdf_pages` take instead. Pass
   `kind` to keep to kinds of item, the kind each match shows in brackets:
   one or several, as `"pdf pptx"` or `["pdf", "pptx"]`: a file's extension, or `unit`, `announcement`,
-  `attachment`, `linked`, `link` or `video` — for instance `kind="xlsx"`
-  when you are after a calculation, or `kind="pdf pptx"` for slides and
-  notes. Left out, every kind is searched. Pass an
+  `attachment`, `linked`, `link`, `video` or `figure` — for instance `kind="xlsx"`
+  when you are after a calculation, `kind="pdf pptx"` for slides and
+  notes, or `kind="figure"` for a PDF's figure by its caption, which gives
+  its page and the path of its picture. Left out, every kind is searched. Pass an
   `org_unit_id` to keep to one course. Courses use their own terms and
   abbreviations: when a search comes back thin, try those, or fewer words.
   Only saved courses are searched.

@@ -27,6 +27,10 @@ FILES = {  # name: (where from, SHA-256)
 SIZE, SCORE = 800, 0.5  # as PaddleX and RapidLayout run it: the page squeezed to SIZE x SIZE; blocks over SCORE
 # the kinds of block that are drawn, not set: not "chart", whose box takes in formulas set over or beside a plot
 PICTURES = {"image", "header_image", "footer_image", "seal"}
+FIGURES = {"image": "Figure", "chart": "Chart", "table": "Table"}  # the blocks marked in a page's text, by name
+SMALL = 0.005  # of the page's area, at least, a figure covers to be marked: not an icon (_figures)
+CAPTION = 0.1  # of the page's height, at most, between a figure and its caption (_figures)
+WORDLESS = 3  # text-layer words, fewer than, in a table that is a picture of one (_figures)
 _load_lock, _run_lock = threading.Lock(), threading.Lock()
 _model = None  # (session, labels) once loaded, False once it cannot be
 _missing = ""  # why _loaded could not have the model
@@ -78,3 +82,34 @@ def _layout(image) -> list:
     rows = rows[rows[:, 1] > SCORE]
     rows = rows[np.argsort(rows[:, 6], kind="stable")]
     return [(labels[int(r[0])], tuple(float(v) for v in r[2:6]), float(r[1])) for r in rows]
+
+
+def _figures(blocks: list, size: tuple, words=()) -> list:
+    """The figures among a page's blocks (_layout), in reading order, as
+    (name, box, caption's box or None), boxes in the page image's pixels of
+    size (width, height): images and charts covering SMALL of the page or
+    more, and tables with fewer than WORDLESS words of the text layer (words,
+    boxes in the same pixels) in them, which are pictures of a table. A
+    figure's caption is the figure_title nearest above or below it, within
+    CAPTION of the page's height and across from it, unless a table or
+    another figure is nearer that caption."""
+    w, h = size
+    inside = lambda b, box: box[0] <= (b[0] + b[2]) / 2 <= box[2] and box[1] <= (b[1] + b[3]) / 2 <= box[3]
+    figures = [(FIGURES[kind], box) for kind, box, _ in blocks if kind in FIGURES
+               and ((box[2] - box[0]) * (box[3] - box[1]) >= SMALL * w * h if kind != "table"
+                    else sum(inside(b, box) for b in words) < WORDLESS)]
+    tables = [box for kind, box, _ in blocks if kind == "table"]  # a caption nearest a table is the table's
+
+    def gap(caption, box) -> float:  # vertical, when the two overlap across; inf when they do not
+        if min(caption[2], box[2]) <= max(caption[0], box[0]):
+            return float("inf")
+        return max(0.0, caption[1] - box[3], box[1] - caption[3])
+    out = [[name, box, None] for name, box in figures]
+    for kind, caption, _ in blocks:
+        if kind != "figure_title":
+            continue
+        near = min(((gap(caption, box), i) for i, (_, box, _) in enumerate(out)), default=(float("inf"), -1))
+        if near[0] <= CAPTION * h and out[near[1]][2] is None \
+                and not any(gap(caption, t) < near[0] for t in tables if t != out[near[1]][1]):
+            out[near[1]][2] = caption
+    return [tuple(f) for f in out]

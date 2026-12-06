@@ -163,12 +163,10 @@ def read(pdf: Path, page: int) -> list:
     """A scanned page's lines of text, as (box in points (left, top, right,
     bottom), text), in no order; [] when the models are off or the page
     cannot be drawn."""
-    import numpy as np
     from PIL import Image
 
-    if (model := _loaded()) is None:
+    if _loaded() is None:
         return []
-    detector, recogniser, chars = model
     try:
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run(["pdftoppm", "-r", str(DPI), "-f", str(page), "-l", str(page),
@@ -178,6 +176,32 @@ def read(pdf: Path, page: int) -> list:
     except (OSError, subprocess.SubprocessError) as e:
         _failed.append((pdf.name, page, f"{type(e).__name__}: {e}"))
         return []
+    return [(tuple(v * 72 / DPI for v in box), text) for box, text in _read_image(image)]
+
+
+def read_box(image, box: tuple) -> str:
+    """The text in a box (pixels) of a page image (PIL), as one line, its
+    lines top to bottom; "" when the models are off. The box goes on a white
+    page of at least MIN_SIDE a side, as it is: alone, a caption's thin strip
+    would be scaled up until its short side is MIN_SIDE."""
+    from PIL import Image
+
+    if _loaded() is None:
+        return ""
+    crop = image.crop(tuple(round(v) for v in (max(0, box[0] - 4), max(0, box[1] - 4),
+                                                min(image.width, box[2] + 4), min(image.height, box[3] + 4))))
+    page = Image.new("RGB", (max(crop.width, MIN_SIDE), max(crop.height, MIN_SIDE)), "white")
+    page.paste(crop, (0, 0))
+    lines = sorted(_read_image(page), key=lambda line: (round(line[0][1] / 8), line[0][0]))
+    return " ".join(text for _, text in lines)
+
+
+def _read_image(image) -> list:
+    """The lines of text on an image (PIL, RGB), as (box in its pixels, text), in no order."""
+    import numpy as np
+    from PIL import Image
+
+    detector, recogniser, chars = _loaded()
     w, h = image.size
     ratio = min(1.0, MAX_SIDE / max(w, h))
     ratio = max(ratio, MIN_SIDE / min(w, h))
@@ -204,5 +228,5 @@ def read(pdf: Path, page: int) -> list:
                 # the steps past a line's own width read the padding
                 text, score = _ctc(out[k][:math.ceil(out.shape[1] * widths[k] / width)], chars)
                 if score >= TEXT_SCORE and text.strip():
-                    lines.append((tuple(v * 72 / DPI for v in boxes[i]), text.translate(WIDE).strip()))
+                    lines.append((tuple(boxes[i]), text.translate(WIDE).strip()))
     return lines

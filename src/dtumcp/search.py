@@ -14,7 +14,7 @@ from urllib.parse import unquote
 from .app import DOWNLOADS
 from .client import _number
 from .courses import _copies
-from .pdfmath import _math_text
+from .pdfmath import FIGURES, _math_text
 
 
 # Course search: one SQLite full-text (FTS5) index over every saved course,
@@ -23,7 +23,7 @@ from .pdfmath import _math_text
 # offline pages go on searching by themselves, and brought up to date before
 # every search: a course whose record changed since it was indexed is indexed
 # again, and one whose folder is gone is dropped.
-INDEX_VERSION = 5  # 5: a formula's \frac{a}{b} as a / b (_infix)
+INDEX_VERSION = 6  # 5: a formula's \frac{a}{b} as a / b (_infix); 6: figures by their captions (_figures_of)
 INDEX_SCHEMA = (
     "DROP TABLE IF EXISTS courses",
     "DROP TABLE IF EXISTS docs",
@@ -34,8 +34,9 @@ INDEX_SCHEMA = (
     "CREATE TABLE formulas (doc INTEGER, page INTEGER, latex TEXT, words TEXT)",
     "CREATE INDEX formulas_doc ON formulas (doc)",
     "CREATE TABLE courses (ou INTEGER PRIMARY KEY, name TEXT, folder TEXT, mtime REAL)",
+    # figure: a figure's page and picture, {"page": 3, "file": its path in the course's folder}, as JSON
     "CREATE TABLE docs (id INTEGER PRIMARY KEY, ou INTEGER, title TEXT, place TEXT, kind TEXT,"
-    " target TEXT, broken INTEGER, pages INTEGER)",
+    " target TEXT, broken INTEGER, pages INTEGER, figure TEXT)",
     "CREATE INDEX docs_ou ON docs (ou)",
     # parts holds the word parts of body the tokenizer does not split out (see
     # _parts); title and place hold their own, so a page's text is body and
@@ -137,6 +138,14 @@ def _index_course(db: sqlite3.Connection, ou: int, record: Path, mtime: float) -
             ).lastrowid
             for page, latex in _formulas_of(copy, e["target"]):
                 db.execute("INSERT INTO formulas VALUES (?, ?, ?, ?)", (doc, page, latex, " ".join(_math_words(latex))))
+            for page, name, caption, file in _figures_of(copy, e["target"]):
+                figure = db.execute(
+                    "INSERT INTO docs (ou, title, place, kind, target, broken, pages, figure) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (ou, f"{name} on page {page} of {e['title']}", e["where"], "figure", json.dumps(e["target"]),
+                     e["broken"], 1, json.dumps({"page": page, "file": file})),
+                ).lastrowid
+                # its caption alone: by its PDF's title or units, every figure of the PDF would match
+                db.execute("INSERT INTO pages VALUES (?, ?, ?, ?, ?, ?)", ("", "", caption, _parts(caption), figure, 1))
             text = e["text"]
             for n, (a, b) in enumerate(zip(starts, [*starts[1:], len(text)]), 1):
                 body = text[a:b].strip()
@@ -262,9 +271,10 @@ def _search(query, only: int = 0, limit: int = 15, partial: bool = True, hide_br
         # One snapshot for every read below (WAL), so a course another process
         # indexes meanwhile is seen whole or not at all. Closing ends it.
         db.execute("BEGIN")
-        courses = {ou: (name, mtime) for ou, name, mtime in db.execute("SELECT ou, name, mtime FROM courses")}
+        courses = {ou: (name, mtime, folder) for ou, name, mtime, folder in db.execute(
+            "SELECT ou, name, mtime, folder FROM courses")}
         docs = {row[0]: row for row in db.execute(
-            "SELECT id, ou, title, place, kind, target, broken, pages FROM docs"
+            "SELECT id, ou, title, place, kind, target, broken, pages, figure FROM docs"
             + " WHERE ou = ?" * bool(only), (only,) if only else ())}
         rows = {rowid: [doc, page, score, set()] for rowid, doc, page, score in db.execute(
             f"SELECT rowid, doc, page, bm25(pages, {INDEX_WEIGHTS}) FROM pages WHERE pages MATCH ?", (anything,))
@@ -295,10 +305,13 @@ def _search(query, only: int = 0, limit: int = 15, partial: bool = True, hide_br
             found = [f for f in found if of[f[3]] & set(kinds)]
         hits = []
         for _, on_page, _, doc, pages, words in found[:limit]:
-            _, ou, title, place, kind, target, _, count = docs[doc]
-            name, mtime = courses[ou]
+            _, ou, title, place, kind, target, _, count, figure = docs[doc]
+            name, mtime, folder = courses[ou]
             hit = {"ou": ou, "course": name, "saved": mtime * 1000, "title": title, "where": place,
                    "kind": kind, "target": json.loads(target), "pageCount": count}
+            if figure:  # its PDF's page, and its picture
+                figure = json.loads(figure)
+                hit["page"], hit["figure"] = figure["page"], str(DOWNLOADS / folder / figure["file"])
             if missing := [word for i, (word, _) in enumerate(terms) if i not in words]:
                 hit["missing"] = missing
             if count > 1 and pages[0][5]:
@@ -343,6 +356,19 @@ def _formulas_of(copy: dict, target: dict) -> list[tuple[int, str]]:
     pages = _math_text(copy["root"] / saved)
     return [(int(n), latex) for n, text in sorted(pages.items(), key=lambda p: int(p[0]))
             for latex in FORMULA.findall(text)]
+
+
+def _figures_of(copy: dict, target: dict) -> list[tuple[int, str, str, str]]:
+    """The figures with a caption in a saved PDF (_page_marks' figures), as
+    (page, name, caption, its picture's path in the course's folder), for
+    the search entry pointing at the PDF; none for anything else."""
+    key = target.get("topic", target.get("attachment"))
+    key = str(key) if key is not None else target.get("linked")
+    saved = (copy.get("files") or {}).get(key) if "linked" not in target else key
+    if not saved:
+        return []
+    return [(n, name, caption, f"{saved}{FIGURES}/{file}")
+            for n, name, caption, file in ((copy.get("marks") or {}).get(key) or {}).get("figures", ()) if caption]
 
 
 # What a formula's words are made of (_math_words): Greek letters by name,
@@ -578,6 +604,8 @@ def _search_answer(query, org_unit_id: int | str = 0, limit: int = 15,
         lines += ["", f"[{i}] {hit['title']} ({hit['kind']}{pages}){lacks}",
                   f"    {' › '.join(filter(None, (hit['course'], hit['where'])))}",
                   f"    {ids}"]
+        if "figure" in hit:
+            lines.append(f"    picture: {hit['figure']}")
         if "snippet" in hit:
             lines.append(f"    {''.join(hit['snippet'])}")
     return "\n".join(lines), found

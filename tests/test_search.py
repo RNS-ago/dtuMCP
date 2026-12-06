@@ -168,3 +168,33 @@ def test_search_formulas():
         got = mod.search_formulas("\\sigma", 41526)
         assert got.startswith("2 formulas like it") and "page 3" in got, got
         assert mod.search_formulas("zeta", 41526).startswith("No formula like")
+
+
+def test_search_figures():
+    # A PDF's figures with a caption are search items of their own, of kind
+    # figure: their caption is their text, and they give their page and picture.
+    with tempfile.TemporaryDirectory() as tmp:
+        mod.DOWNLOADS = Path(tmp)
+        root = Path(tmp, "41526 Fracture")
+        root.mkdir()
+        (root / "_course-326212.json").write_text(json.dumps({
+            "ou": 326212, "name": "41526 Fracture", "saved": "x", "news": [],
+            "modules": [{"ModuleId": 5, "Title": "Week 1", "Topics": [{"TopicId": 11, "Title": "Exam"}]}],
+            "files": {"11": "Week 1/exam.pdf"}, "linked": {"u": "_linked/notes.pdf"},
+            "marks": {"11": {"figures": [[1, "Figure", "Figure 1: Long beam with a crack", "p1-1.jpg"],
+                                         [2, "Chart", "", "p2-1.jpg"]]},
+                      "_linked/notes.pdf": {"figures": [[4, "Chart", "Stress near the tip", "p4-1.jpg"]]}}}))
+        docs = [mod._search_entry("Exam", quote("Week 1/exam.pdf"), "PDF", ["The beam is loaded", "and more"], "Week 1"),
+                mod._search_entry("notes.pdf", quote("_linked/notes.pdf"), "PDF", ["notes"])]
+        (root / "_search.js").write_text(f"window.SEARCH = {json.dumps(docs)};\n")
+        got = mod.search_courses("crack beam")
+        assert "[1] Figure on page 1 of Exam (figure, page 1)" in got, got
+        assert f"picture: {root / 'Week 1/exam.pdf.figures/p1-1.jpg'}" in got and "topic_id 11" in got, got
+        got = mod.search_courses("stress tip", kind="figure")
+        assert got.startswith("1 match:") and f"picture: {root / '_linked/notes.pdf.figures/p4-1.jpg'}" in got, got
+        assert 'linked="_linked/notes.pdf"' in got, got
+        # one without a caption is not an item; the PDF itself still is
+        assert "Chart on page 2" not in mod.search_courses("chart page")
+        # nor is one found by its PDF's title or units: by its caption alone
+        assert "figure" not in mod.search_courses("exam week")
+        assert mod._search("beam")["hits"][0]["page"] == 1

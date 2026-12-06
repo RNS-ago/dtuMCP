@@ -336,8 +336,9 @@ def search_courses(query: str, org_unit_id: int | str = 0, limit: int = 15, kind
     ["pdf", "pptx"]): a
     file's extension as its kind shows it (pdf, xlsx, pptx, docx, html,
     txt, ...), or unit, announcement, attachment (also found by its
-    extension), linked (a file the pages link to), link or video. Left out,
-    every kind.
+    extension), linked (a file the pages link to), link, video, or figure
+    (a PDF's figure, found by its caption, with its page and the path of
+    its picture). Left out, every kind.
     Only downloaded courses are searched; download_course adds one.
     """
     return _search_answer(query, org_unit_id, limit, kind)[0]

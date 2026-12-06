@@ -305,7 +305,8 @@ def test_with_scans(tmp_path):
     pdf = tmp_path / "scan.pdf"
     pdf.write_bytes(b"%PDF fake")
     (tmp_path / ("scan.pdf" + mod.MATH_TEXT)).write_text(json.dumps(
-        {"size": pdf.stat().st_size, "pages": {"2": "Double edge cracks\n$$K_I=\\sigma$$", "3": "x"}}), encoding="utf-8")
+        {"size": pdf.stat().st_size, "pages": {"2": "Double edge cracks\n[Figure: p2-1.jpg]\n$$K_I=\\sigma$$", "3": "x"}}),
+        encoding="utf-8")  # its figures' markers are not searched
     assert mod._with_scans(["a", "", "c"], pdf, {"scanned": [2]}) == ["a", "Double edge cracks $$K_I=\\sigma$$", "c"]
     assert mod._with_scans([], pdf, {"scanned": [2]}) == ["", "Double edge cracks $$K_I=\\sigma$$"]
     assert mod._with_scans(["a"], pdf, {"images": [1]}) == ["a"] and mod._with_scans(["a"], pdf, None) == ["a"]
