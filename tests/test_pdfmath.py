@@ -543,6 +543,34 @@ def test_rebuild_page():
                            '</page><page width="612">') == [(960.0, [(1.5, 2.0, 3.0, 4.0, "a&b")]), (612.0, [])]
 
 
+def test_rebuild_words_and_columns():
+    def run(top, left, width, text, height=16):
+        return f'<text top="{top}" left="{left}" width="{width}" height="{height}" font="0">{text}</text>'
+    fonts = {"0": (16, "AB+Calibri")}
+    # Word sets each word as a run of its own, a justified line's space
+    # narrower than a fifth of the type: pdftotext's words keep them apart.
+    page = mod.ET.fromstring("<page number='1' width='900' height='1200'>"
+                             + run(100, 100, 36, "again") + run(100, 139, 20, "the") + "</page>")
+    words = [(100, 102, 136, 114, "again"), (139, 102, 159, 114, "the")]
+    assert mod._rebuild_page(page, fonts, [], 1).strip() == "againthe"
+    assert mod._rebuild_page(page, fonts, [], 1, words=words).strip() == "again the"
+    # Two columns read one after the other, under the title across both,
+    # each from the left margin.
+    page = mod.ET.fromstring("<page number='1' width='900' height='1200'>" + run(50, 100, 600, "Title across both")
+                             + "".join(run(100 + 20 * i, 100, 300, f"left {i}") + run(100 + 20 * i, 480, 300, f"right {i}")
+                                       for i in range(6)) + "</page>")
+    lines = mod._rebuild_page(page, fonts, [], 1).splitlines()
+    assert [line.strip() for line in lines] == ["Title across both", *(f"left {i}" for i in range(6)),
+                                                *(f"right {i}" for i in range(6))], lines
+    assert lines[1].startswith(" ") and len(lines[1]) - len(lines[1].lstrip()) == len(lines[7]) - len(lines[7].lstrip())
+    # A one-column page's equation numbers, far right of short formulas, are no column.
+    page = mod.ET.fromstring("<page number='1' width='900' height='1200'>"
+                             + "".join(run(100 + 20 * i, 100, 300, f"x = {i}") + run(100 + 20 * i, 700, 30, f"({i})")
+                                       for i in range(6)) + "</page>")
+    assert [line.split() for line in mod._rebuild_page(page, fonts, [], 1).splitlines()] == [
+        ["x", "=", str(i), f"({i})"] for i in range(6)]
+
+
 def test_rebuilt_pages_kept():
     # The rebuilt pages are kept beside the PDF with its size, and read back only
     # while the PDF is that size; get_file's text then takes them for those pages.

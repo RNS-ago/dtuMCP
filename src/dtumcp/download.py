@@ -246,7 +246,8 @@ def _marks_each(pool, paths: list, phase: str, say) -> list:
     def step():
         with lock:
             done[0] += 1
-            say(phase, done[0], total)
+            # the layout's formula pages (pdfmath._marks) are found on the way, past the count
+            say(phase, min(done[0], total), total)
     say(phase, 0, total)
     return list(pool.map(lambda path: _page_marks(path, step), paths))
 
@@ -374,7 +375,7 @@ def _fetch_course(ou: int, prefix: str, report, force: bool = False) -> tuple:
 # Which processing made a course's saved copy, kept in its record. Bump it
 # when a change alters what _process or _resave makes of the same files, so
 # dtumcp update reprocesses the courses an older version saved.
-PROCESSING = 9  # 2: displayed formulas read from the page image (formulas.py); 3: equation
+PROCESSING = 10  # 2: displayed formulas read from the page image (formulas.py); 3: equation
 # numbers read apart, topic files no longer named Lecture01.pdf.pdf (_stem; a copy saved before keeps those names until download_course --force); 4: of nested formula boxes, the inner ones;
 # 5: a page's own $$ set apart, \fbox read as \boxed (pdfmath.DOLLARS, formulas._tidy)
 # 6: the displayed formulas of scanned pages, with no text layer (pdfmath._scanned)
@@ -382,6 +383,8 @@ PROCESSING = 9  # 2: displayed formulas read from the page image (formulas.py); 
 # 8: displayed formulas found by the page's layout too, figures told by it (layout.py, formulas._found);
 # the words beside a formula's box, or in it but not read, kept; one-letter slips spelled as the text layer has them (pdfmath)
 # 9: every page's figures marked in its text and cut out beside the PDF (pdfmath._figure_pages, layout._figures)
+# 10: pages whose layout has a displayed formula read as math pages too; two columns of text read one after the other,
+# and words Word sets apart by a narrow space kept apart (pdfmath._gutter, _rebuild_page)
 
 
 def _with_scans(pages: list, path: Path, marks: dict | None) -> list:

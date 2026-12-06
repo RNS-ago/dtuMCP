@@ -146,6 +146,9 @@ def _marks(path: Path, step=lambda: None) -> dict:
         shown, layouts, placed = _figure_pages(path, pages, words, step)
     except Exception:  # as _page_marks: no figures marked, the rest still counts
         shown, layouts, placed = [], {}, {}
+    # A page whose layout has a displayed formula is a math page too: one set
+    # in a picture, or in a font no math font names, which _math_pages misses.
+    math |= {n for n, blocks in layouts.items() if any(kind == "display_formula" for kind, *_ in blocks)} - scans
     # Only TeX draws every formula as text: Word's and PowerPoint's, through Distiller,
     # can come out as outlines, which _on_figure would take for a figure.
     if not _from_tex(path):
@@ -832,6 +835,20 @@ def _rebuild_page(page, fonts: dict, rules: list, scale: float, delimiters: list
                         and r["left"] - 3 <= w[0] and w[2] <= r["right"] + 3), key=lambda w: w[0])
         return found if "".join(w[4] for w in found) == "".join(r["text"].split()) else None
 
+    def apart(a, b) -> bool:
+        """Whether pdftotext -bbox ends a word where text run a ends and starts
+        another where b starts: Word sets each word as a run of its own, a
+        justified line's spaces narrower than the gap the rebuild takes for one.
+        Not after a script, whose word pdftotext ends there too (x_3), not
+        x_3 )), nor beside a fraction this rebuild wrote: 1/2(a+b), not 1/2 (a+b)."""
+        level = lambda w, r: r["top"] <= (w[1] + w[3]) / 2 <= r["top"] + r["h"]
+        end, start = a["text"].rstrip()[-1:], b["text"].lstrip()[:1]
+        return (not any(r.get(k) for r in (a, b) for k in ("math", "fraction")) and not a.get("kind")
+                # between words, not into a call or a sum: Challenge(), +1, (sum
+                and (end.isalnum() or end in ".,;:!?)]}\"'’”") and (start.isalnum() or start in "\"'‘“")
+                and any(abs(w[2] - a["right"]) <= 2 and level(w, a) for w in words)
+                and any(abs(w[0] - b["left"]) <= 2 and level(w, b) for w in words))
+
     sizes = Counter()
     for r in runs:
         sizes[r["size"]] += len(r["text"])
@@ -1094,9 +1111,39 @@ def _rebuild_page(page, fonts: dict, rules: list, scale: float, delimiters: list
     lines.sort(key=lambda line: line["mid"])
 
     column = body * 0.45  # pixels to a character, near pdftotext -layout's spacing
+    # Two columns of text, as a paper's or a slide's: each line's runs either
+    # side of the gutter read as lines of their own, the left column's before
+    # the right's, between the lines that cross it (a title, a wide figure's
+    # caption), as pdftotext reads them; one line across both columns mixed them.
+    gutter = _gutter(lines, column)
+    if gutter is not None:
+        split = []
+        for line in lines:
+            sides = [[r for r in line["runs"] if ((r["left"] + r["right"]) / 2 > gutter) == right] for right in (0, 1)]
+            if all(sides) and not any(r["left"] < gutter < r["right"] for r in line["runs"]):
+                split += [dict(line, runs=side) for side in sides]
+            else:
+                split.append(line)
+        lines = split
+        margin = min(r["left"] for line in lines for r in line["runs"])
+        inner = min((r["left"] for line in lines for r in line["runs"] if r["left"] > gutter), default=gutter)
+        for line in lines:
+            if min(r["left"] for r in line["runs"]) > gutter:
+                line["origin"] = inner - margin  # the right column's text starts at the left margin too
+    crossing = sorted(line["mid"] for line in lines if gutter is not None
+                      and min(r["left"] for r in line["runs"]) < gutter < max(r["right"] for r in line["runs"]))
+
+    def place(x0, x1, y) -> tuple:  # where text from x0 to x1 at height y comes in reading order
+        if gutter is None:
+            return 0, 0, y
+        band = 2 * sum(m < y for m in crossing)
+        return (band + 1, 0, y) if x0 < gutter < x1 else (band, int((x0 + x1) / 2 > gutter), y)
+    for line in lines:
+        line["key"] = place(min(r["left"] for r in line["runs"]), max(r["right"] for r in line["runs"]), line["mid"])
+    lines.sort(key=lambda line: line["key"])
     out = []
     for line in lines:
-        text, end, group, last, roots = "", None, [], None, []  # roots: where open drawn roots' bars end
+        text, end, group, last, roots, prev = "", None, [], None, [], None  # roots: where open drawn roots' bars end
         for r in sorted(line["runs"], key=lambda r: (r["left"], r["top"])) + [None]:
             kind = r and (None if r["text"].strip() in PRIMES else r.get("kind"))
             if group and (r is None or kind != group[0]["kind"] or r["left"] - end > 3 and not r.get("summand")):
@@ -1114,11 +1161,12 @@ def _rebuild_page(page, fonts: dict, rules: list, scale: float, delimiters: list
             if kind:
                 group.append(r)
             else:
-                at = round(r["left"] / column)
+                at = round((r["left"] - line.get("origin", 0)) / column)
                 if not text:
                     text = " " * at
                 elif (r["left"] - end > 0.2 * r["size"] or r.get("spaced") or r.get("fraction") and text[-1:].isdigit()
-                      and r["text"][:1].isdigit()) and r["text"].strip() not in PRIMES and not text.endswith("√("):
+                      and r["text"][:1].isdigit() or prev and r["left"] > end and apart(prev, r)
+                      ) and r["text"].strip() not in PRIMES and not text.endswith("√("):
                     # 135000 6/12, not 1350006/12; a root's bracket hugs what it covers
                     text += " " * max(1, at - len(text)) if r["left"] - end > 2 * column else " "
                 if roots and r["left"] < roots[-1] < r["right"] - 0.2 * r["size"]:
@@ -1145,7 +1193,7 @@ def _rebuild_page(page, fonts: dict, rules: list, scale: float, delimiters: list
                         if r[side]:
                             text += _script(_nest(sorted(r[side], key=lambda x: x["left"])), mark)
                     text += " "
-            end = r["right"]
+            end, prev = r["right"], r
         for accent, combining in ACCENTS:  # a bar or tilde over a letter, set apart
             text = re.sub(f"(\\w){accent}|{accent}\\s?(\\w)", lambda m, c=combining: (m.group(1) or m.group(2)) + c, text)
         # TeX's \not is a stroke of its own before = or ∈, so it lands on the
@@ -1156,7 +1204,7 @@ def _rebuild_page(page, fonts: dict, rules: list, scale: float, delimiters: list
     if read:
         maths = [tuple(v / scale for v in (r["left"], r["top"], r["right"], r["top"] + r["h"]))
                  for line in lines for r in line["runs"] if _maths(r)]
-        out = _read_formulas(lines, out, read(_sentences(lines, scale), maths), scale, column)
+        out = _read_formulas(lines, out, read(_sentences(lines, scale), maths), scale, column, place)
     return "\n".join(out)
 
 
@@ -1200,7 +1248,51 @@ def _spelled(latex: str, runs: list) -> str:
 EQUATION_NUMBER = re.compile(r"\(\s*[A-Z]?\d+(?:\.\d+)*[a-z]?\s*\)")  # (7), (2.13), (A1), (3b)
 
 
-def _read_formulas(lines: list, out: list, found: list, scale: float, column: float) -> list:
+GUTTER_LINES = 5  # lines, at least, that a gap between two columns of text runs down (_gutter)
+
+
+def _gutter(lines: list, column: float) -> float | None:
+    """Where a page set in two columns parts them, in pdftohtml's pixels, or
+    None: the middle of a gap wider than two characters (column, pixels to
+    one) that GUTTER_LINES or more lines have at the same place across, twice
+    as many as the lines with text across it (a title, a caption), with a
+    quarter or more of those lines' letters either side, mostly prose (half
+    or more in words of 3 letters or more, not in a math font: not a table
+    of numbers), each side's text a quarter or more of the text's
+    width across, and the gap in the middle half of it, the only wide one in
+    those lines. A table's columns, a
+    one-column page's equation numbers or labels beside formulas (Energy
+    release rate  G = −dΠ/dA) are not columns of text."""
+    rows = [sorted((r for r in line["runs"] if r["text"].strip()), key=lambda r: r["left"]) for line in lines]
+    rows = [row for row in rows if row]
+    if len(rows) < GUTTER_LINES:
+        return None
+    left, right = min(row[0]["left"] for row in rows), max(max(r["right"] for r in row) for row in rows)
+    wide = [sum(b["left"] - a["right"] > 2 * column for a, b in zip(row, row[1:])) for row in rows]
+    best = None
+    for row in rows:
+        for a, b in zip(row, row[1:]):
+            x = (a["right"] + b["left"]) / 2
+            if b["left"] - a["right"] <= 2 * column or not left + 0.25 * (right - left) <= x <= right - 0.25 * (right - left):
+                continue
+            # a table's row has a gap at each of its columns; a row of two columns of text, the one
+            parted = [row for row, gaps in zip(rows, wide) if gaps == 1 and any(r["right"] < x for r in row)
+                      and any(r["left"] > x for r in row) and not any(r["left"] < x < r["right"] for r in row)]
+            across = sum(any(r["left"] < x < r["right"] for r in row) for row in rows)
+            letters = [sum(len(r["text"].strip()) for row in parted for r in row if (r["left"] > x) == side) for side in (0, 1)]
+            prose = [sum(len(w) for row in parted for r in row if (r["left"] > x) == side and not r.get("math")
+                         for w in re.findall(r"[^\W\d_]{3,}", r["text"])) for side in (0, 1)]
+            spans = [max((r["right"] for row in parted for r in row if (r["left"] > x) == side), default=0)
+                     - min((r["left"] for row in parted for r in row if (r["left"] > x) == side), default=0) for side in (0, 1)]
+            if (len(parted) >= max(GUTTER_LINES, 2 * across) and min(letters) >= 0.25 * sum(letters)
+                    and min(spans) >= 0.25 * (right - left) and all(p >= 0.5 * n for p, n in zip(prose, letters))
+                    and (best is None or len(parted) > best[0])):
+                best = len(parted), x
+    return best and best[1]
+
+
+def _read_formulas(lines: list, out: list, found: list, scale: float, column: float,
+                   place=lambda x0, x1, y: (0, 0, y)) -> list:
     """_rebuild_page's lines of text (out, one for each of its lines) with
     each displayed formula found on the page's image (found: (box in points,
     LaTeX), formulas._reader) as $$LaTeX$$ in place of the lines it covers:
@@ -1210,8 +1302,10 @@ def _read_formulas(lines: list, out: list, found: list, scale: float, column: fl
     formula that covers no line, as one drawn rather than set in text, goes
     in as a line of its own where its top falls. An equation number the box
     stops short of, as (7) at the page's right edge, goes after the formula,
-    as the reader puts one inside its box (formulas._numbered)."""
-    out = [(line["mid"], text) for line, text in zip(lines, out)]
+    as the reader puts one inside its box (formulas._numbered). place gives
+    where a box comes in the page's reading order, as _rebuild_page's lines'
+    keys do: a column's lines before the next column's."""
+    out = [(line.get("key", (0, 0, line["mid"])), text) for line, text in zip(lines, out)]
     boxes = [tuple(v * scale for v in box) for box, _ in found]
 
     def share(line, box):  # how much of the line's runs' width lies inside the box
@@ -1248,13 +1342,15 @@ def _read_formulas(lines: list, out: list, found: list, scale: float, column: fl
         words = lambda side: " ".join(r["text"].strip() for r in side)
         latex = _spelled(latex, [r for line in lines for r in line["runs"]
                                  if x0 <= (r["left"] + r["right"]) / 2 <= x1 and y0 <= r["mid"] <= y1])
-        text = (" " * round(min([x0] + [r["left"] for r in before]) / column) + (words(before) + "  " if before else "")
+        origin = lines[covered[0]].get("origin", 0) if covered else 0
+        text = (" " * max(0, round((min([x0] + [r["left"] for r in before]) - origin) / column))
+                + (words(before) + "  " if before else "")
                 + f"$${latex}$$" + ("  " + words(after) if after else ""))
         if covered:
             for i in covered:
                 out[i] = (out[i][0], text if i == covered[0] else None)
         else:
-            out.append((y0, text))
+            out.append((place(x0, x1, y0), text))
     return [text for _, text in sorted((item for item in out if item[1] is not None), key=lambda item: item[0])]
 
 

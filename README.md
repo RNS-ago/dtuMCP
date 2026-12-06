@@ -319,7 +319,9 @@ What an agent can call. Each also runs from the [command line](#command-line).
     level and upright lines alone, such as a grid or a number line, is missed.
   - *math*: 20 or more characters set in math fonts (TeX's, or any font named
     for math), or a displayed formula: a line with math that starts well right
-    of the margin, as a centred formula does. Read with `pdftohtml`.
+    of the margin, as a centred formula does. Read with `pdftohtml`. A page
+    where the layout model (below) finds a displayed formula is a math page
+    too, such as a formula pasted into a slide as a picture.
   - *unreadable symbols*: text in a font whose character map names under half
     of its glyphs, as PowerPoint for the Mac embeds Cambria Math. Text tools
     then write its codes instead, so `L^Σ_{CPA−0}` reads `L^8_{6!7$0}`. Only
@@ -354,7 +356,12 @@ What an agent can call. Each also runs from the [command line](#command-line).
   `x^{2}` for a superscript, nested inside, `(a)/(b)` for a fraction and
   `∑_{i=1}^{n}` for a sum with its limits. The rebuilt pages go in a
   `<file>.pdf.math.json` beside the PDF, read by `get_file` in place of those
-  pages. A page whose rebuild has fewer letters than `pdftotext`'s text, such
+  pages. Two columns of text, as in a paper or a two-column slide, are read
+  one after the other, as `pdftotext` reads them: a gap in the same place
+  across five or more lines, with mostly words on both sides, parts them (a
+  table, equation numbers or labels beside formulas do not). Words that Word
+  sets as separate pieces with a narrow space between them stay apart, as
+  `pdftotext` splits them. A page whose rebuild has fewer letters than `pdftotext`'s text, such
   as a scan whose hidden OCR layer `pdftohtml` skips, keeps `pdftotext`'s.
   Math letters (`𝑥`, `𝜆`) are not counted: PowerPoint wraps each in an
   `/ActualText` that `pdftotext` follows, doubled and often naming the wrong

@@ -127,6 +127,8 @@ teachers actually handed me this term.
     symbol, so look at the page before relying on a formula's exact form.
     In a PDF from PowerPoint, Word or the like (`get_file` says so), a
     diagram with labels, or a logo, can come out as a `$$` formula too.
+    Handwriting (a scanned or written solution) is often misread: never
+    quote a `$$` line from a handwritten page without looking at it.
   - To tell which pages to look at: a page's heading says what its text
     lost, as `[Page n, has images, drawing, math]`. In a mathematical text
     most pages have math, so look at those only when the exact notation
