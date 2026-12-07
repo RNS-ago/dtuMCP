@@ -1380,10 +1380,13 @@ def _write_math_text(path: Path, xml: str, math: set, rules: list, width: float,
     rebuild: its words are read from its image (textocr) and its displayed
     formulas as on a rebuilt page (_scan_text). layouts are the pages' layouts
     worked out already (_figure_pages), by page number, and placed their
-    figures, which a scan's text marks in place (_scan_text)."""
+    figures, which a scan's text marks in place (_scan_text). A scan's lines
+    and formulas are kept with their boxes in points too, under "scans", in
+    reading order (_scan_pieces), for show_pdf's viewer to lay over its
+    image: a scan has no words of its own to select."""
     side = path.with_name(path.name + MATH_TEXT)
     layouts, placed = layouts or {}, placed or {}
-    pages = {}
+    pages, spots = {}, {}
     try:
         root = ET.fromstring(xml) if math and width else None
     except ET.ParseError:
@@ -1417,13 +1420,30 @@ def _write_math_text(path: Path, xml: str, math: set, rules: list, width: float,
             step()
     for n in sorted(set(scans) - set(math)):
         read = _reader(path, n, (), layouts.get(n))
-        if text := _scan_text(_scan_lines(path, n), read() if read else [], placed.get(n, ())):
+        lines, found, figures = _scan_lines(path, n), read() if read else [], placed.get(n, ())
+        if text := _scan_text(lines, found, figures):
             pages[str(n)] = text
+            spots[str(n)] = [[*(round(v, 1) for v in box), text] for box, text in _scan_pieces(lines, found, figures)
+                             if (box, text) not in figures]
         step()
     if pages:
-        side.write_text(json.dumps({"size": path.stat().st_size, "pages": pages}, ensure_ascii=False), encoding="utf-8")
+        side.write_text(json.dumps({"size": path.stat().st_size, "pages": pages, **({"scans": spots} if spots else {})},
+                                   ensure_ascii=False), encoding="utf-8")
     else:
         side.unlink(missing_ok=True)
+
+
+def _scan_pieces(lines: list, found: list, figures=()) -> list:
+    """What _scan_text sets out of a scanned page, as (box, text) in reading
+    order (_reading_order): the lines read but those in a formula's or a
+    drawn figure's box, the formulas as $$LaTeX$$ and the figures' markers."""
+    def within(box, formula):
+        x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        return formula[0] <= x <= formula[2] and formula[1] <= y <= formula[3]
+    drawn = [f for f, marker in figures if not marker.startswith("[Table:")]
+    pieces = [(box, DOLLARS.sub("$ ", text)) for box, text in lines
+              if not any(within(box, f) for f in [f for f, _ in found] + drawn)]
+    return _reading_order(pieces + [(box, f"$${latex}$$") for box, latex in found] + list(figures))
 
 
 def _scan_text(lines: list, found: list, figures=()) -> str:
@@ -1435,15 +1455,9 @@ def _scan_text(lines: list, found: list, figures=()) -> str:
     its own; in reading order (_reading_order), a row's pieces left to right
     on one line, as an equation number beside its formula; one that
     formula's LaTeX holds already, as \\qquad (2.25), is left out."""
-    def within(box, formula):
-        x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-        return formula[0] <= x <= formula[2] and formula[1] <= y <= formula[3]
-    drawn = [f for f, marker in figures if not marker.startswith("[Table:")]
-    pieces = [(box, DOLLARS.sub("$ ", text)) for box, text in lines
-              if not any(within(box, f) for f in [f for f, _ in found] + drawn)]
     markers = {marker for _, marker in figures}
     rows = []  # [top, bottom, pieces]
-    for box, text in _reading_order(pieces + [(box, f"$${latex}$$") for box, latex in found] + list(figures)):
+    for box, text in _scan_pieces(lines, found, figures):
         if text in markers:  # a line of its own, which nothing joins
             rows.append([float("inf"), float("-inf"), [(box, text)]])
         elif rows and rows[-1][0] <= (box[1] + box[3]) / 2 <= rows[-1][1]:
@@ -1474,12 +1488,13 @@ def _reading_order(found: list) -> list:
     return sorted(found[:cut], key=top) + sorted(found[cut:], key=top)
 
 
-def _math_text(path: Path) -> dict:
+def _math_text(path: Path, part: str = "pages") -> dict:
     """The rebuilt math pages kept beside a PDF, by page number as a string;
-    none when there are none or the PDF has changed since."""
+    none when there are none or the PDF has changed since. part "scans": its
+    scanned pages' lines and formulas with their boxes (_write_math_text)."""
     try:
         kept = json.loads(path.with_name(path.name + MATH_TEXT).read_text(encoding="utf-8"))
-        return kept["pages"] if kept.get("size") == path.stat().st_size else {}
+        return (kept.get(part) or {}) if kept.get("size") == path.stat().st_size else {}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
 

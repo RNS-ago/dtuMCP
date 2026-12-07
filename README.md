@@ -437,8 +437,11 @@ What an agent can call. Each also runs from the [command line](#command-line).
   opens a new viewer and the older ones stay in the chat, so the viewers in a
   chat tell each other, over a `BroadcastChannel`, when `show_pdf` opened
   them, and all but the newest stop turning pages, as Claude's docs
-  describe. A scan's pages have
-  no words to select. LearnHarness gets none of these tools: its own view
+  describe. A scan has no words of its own: the lines and formulas read
+  off it lie over it instead, kept with their boxes in the `.math.json`
+  beside the PDF, so selecting a formula gives its LaTeX. A scan saved
+  before that has none to select until its course is read again.
+  LearnHarness gets none of these tools: its own view
   shows PDFs.
 - **`calendar`** covers every course of the newest term unless given one, in
   local time. D2L returns at most 100 events, so a long window is reported as

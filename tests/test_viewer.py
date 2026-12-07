@@ -9,11 +9,10 @@ from mcp.client.client import Client
 from _package import mod
 
 
-def _pdf(path: Path, pages: int, rotate: int = 0) -> Path:
+def _pdf(path: Path, pages: int, rotate: int = 0, text: bytes = b"BT /F1 24 Tf 72 742 Td (Hello world) Tj ET") -> Path:
     """A PDF of A4 pages, each saying Hello world in its top left corner, its
-    pages turned by rotate degrees."""
+    pages turned by rotate degrees; text, the pages' content."""
     kids = " ".join(f"{5 + i} 0 R" for i in range(pages))
-    text = b"BT /F1 24 Tf 72 742 Td (Hello world) Tj ET"
     objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [%s] /Count %d >>" % (kids.encode(), pages),
                b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
                b"<< /Length %d >>\nstream\n%s\nendstream" % (len(text), text)]
@@ -130,3 +129,12 @@ def test_page_words_on_a_turned_page(tmp_path):
     # pdftotext gives a turned page's words turned, but its size unturned.
     (word, *_), = [w for w in mod._page_words(_pdf(tmp_path / "turned.pdf", 1, rotate=90), 1) if w[4] == "Hello"]
     assert word > 0.7, mod._page_words(tmp_path / "turned.pdf", 1)  # the top left corner, turned right
+
+
+def test_page_words_on_a_scan(tmp_path):
+    # A scan has no words of its own: the lines and formulas read off its image stand in.
+    scan = _pdf(tmp_path / "scan.pdf", 1, text=b"")
+    assert mod._page_words(scan, 1) == []
+    scan.with_name("scan.pdf.math.json").write_text(json.dumps({"size": scan.stat().st_size, "pages": {"1": "x"},
+        "scans": {"1": [[59.5, 84.2, 297.5, 168.4, "$$x^2$$"]]}}))
+    assert mod._page_words(scan, 1) == [[0.1, 0.1, 0.5, 0.2, "$$x^2$$"]]

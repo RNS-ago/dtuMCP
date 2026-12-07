@@ -613,6 +613,11 @@ def test_scanned_pages(tmp_path):
         mod._poppler, mod._reader, mod._scan_lines = poppler, reader, lines
     assert mod._math_text(scan) == {"2": "The stress intensity factor costs $ $5\n$$K_I=\\sigma\\sqrt{\\pi a}$$ (3.1)\n$$b=2\\qquad (3.2)$$\n"
                                          "for a crack in a large plate."} and len(steps) == 2, mod._math_text(scan)
+    # and its lines and formulas with their boxes, in reading order, for show_pdf's viewer
+    assert mod._math_text(scan, "scans") == {"2": [
+        [40, 50, 300, 62, "The stress intensity factor costs $ $5"], [40, 100, 220, 130, "$$K_I=\\sigma\\sqrt{\\pi a}$$"],
+        [240, 106, 270, 120, "(3.1)"], [40, 150, 220, 170, "$$b=2\\qquad (3.2)$$"], [240, 154, 270, 166, "( 3.2)"],
+        [40, 200, 260, 212, "for a crack in a large plate."]]}, mod._math_text(scan, "scans")
     # A book's two pages scanned as one: the left page first, each page top to bottom
     spread = [((450, 50, 600, 70), "c"), ((80, 100, 300, 120), "a"), ((100, 300, 250, 320), "b"), ((460, 200, 590, 220), "d")]
     assert [text for _, text in mod._reading_order(spread)] == ["a", "b", "c", "d"]

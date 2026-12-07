@@ -24,7 +24,7 @@ from .courses import (
     SEASON_NAMES, _calendar_lines, _copy, _description, _enrolled, _filename, _flatten, _my_events,
     _resolve, _saved_note, _stored_marks, _term, _term_units, _toc_index, _topic_fetch, _urn_kind,
 )
-from .pdfmath import WORD_BOX, _poppler
+from .pdfmath import WORD_BOX, _math_text, _poppler
 from .files import _file_text, _link_note, _linked_file, _safe, _saved_text
 from .download import _background, _code, _course, _download, _status, _summary
 from .search import _formula_answer, _search_answer
@@ -372,7 +372,8 @@ VIEW_CHARS = 140_000  # the page's words and its image as base64
 
 def _page_words(path: Path, page: int) -> list:
     """A page's words for the viewer's text layer: [left, top, right, bottom,
-    word], as fractions of the page, the way the page image is drawn."""
+    word], as fractions of the page, the way the page image is drawn. A scan,
+    with no words of its own, has the lines and formulas read off its image."""
     bbox = _poppler("pdftotext", "-enc", "UTF-8", "-bbox", "-f", page, "-l", page, path, "-")
     size = re.search(r'<page width="([\d.]+)" height="([\d.]+)"', bbox)
     if not size:
@@ -382,8 +383,9 @@ def _page_words(path: Path, page: int) -> list:
     turn = re.search(rf"^Page\s+{page} rot:\s+(\d+)", _poppler("pdfinfo", "-f", page, "-l", page, path), re.M)
     if turn and int(turn.group(1)) % 180:
         w, h = h, w
-    return [[round(float(l) / w, 4), round(float(t) / h, 4), round(float(r) / w, 4), round(float(b) / h, 4), unescape(word)]
-            for l, t, r, b, word in WORD_BOX.findall(bbox)]
+    words = [(*map(float, box), unescape(word)) for *box, word in WORD_BOX.findall(bbox)]
+    words = words or _math_text(path, "scans").get(str(page), [])
+    return [[round(l / w, 4), round(t / h, 4), round(r / w, 4), round(b / h, 4), word] for l, t, r, b, word in words]
 
 
 @_tool(meta={"ui": {"resourceUri": VIEWER, "visibility": ["app"]}})
