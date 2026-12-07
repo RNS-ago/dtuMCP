@@ -49,7 +49,7 @@ def _numbered_pages(text: str, marks: dict | None = None, rebuilt: dict | None =
             label = "hidden text left out" if whole or inline else "hidden text it could not take out"
             if label not in on.get(n, []):
                 on.setdefault(n, []).append(label)
-    for n, name, caption, file in (marks or {}).get("figures", ()):
+    for n, name, caption, file, *_ in (marks or {}).get("figures", ()):
         if 0 < n <= len(pages) and f"[{name}: {file}]" not in pages[n - 1]:  # a scan's text has it in place
             pages[n - 1] = _with_figure(pages[n - 1], name, caption, file)
     return [
@@ -174,7 +174,9 @@ def _marks(path: Path, step=lambda: None) -> dict:
 def _figure_pages(path: Path, pages: int, words: list, step=lambda: None) -> tuple[list, dict, dict]:
     """The figures of a PDF's pages (layout._figures), each cut out of its
     page's image at formulas.DPI into a JPEG in the folder beside the PDF
-    (FIGURES), made afresh: as [page, name, caption, file], the caption as
+    (FIGURES), made afresh: as [page, name, caption, file, box], the box
+    [left, top, right, bottom] as fractions of the page, for show_pdf's
+    viewer (figures saved before it have none), the caption as
     the text layer has it (words, _word_boxes's), or as textocr reads it off
     the image when the layer has none of it there; each page's layout
     (layout._layout) by page number, so _write_math_text does not work it out
@@ -212,7 +214,7 @@ def _figure_pages(path: Path, pages: int, words: list, step=lambda: None) -> tup
                 text = " ".join(b[4] for b in boxes if caption and inside(b, caption))
                 if caption and not text:  # set in a picture, or on a scan: read off the image
                     text = textocr.read_box(image, caption)
-                found.append([n, name, text, file])
+                found.append([n, name, text, file, [min(1, max(0, round(v / s, 4))) for v, s in zip(box, image.size * 2)]])
                 placed.setdefault(n, []).append((tuple(v * 72 / DPI for v in box), f"[{name}: {file}]"))
             step()
     return found, layouts, placed

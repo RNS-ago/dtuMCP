@@ -371,7 +371,7 @@ def _figures_of(copy: dict, target: dict) -> list[tuple[int, str, str, str]]:
     if not saved:
         return []
     return [(n, name, caption, f"{saved}{FIGURES}/{file}")
-            for n, name, caption, file in ((copy.get("marks") or {}).get(key) or {}).get("figures", ()) if caption]
+            for n, name, caption, file, *_ in ((copy.get("marks") or {}).get(key) or {}).get("figures", ()) if caption]
 
 
 # What a formula's words are made of (_math_words): Greek letters by name,

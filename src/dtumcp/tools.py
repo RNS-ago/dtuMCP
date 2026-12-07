@@ -1,23 +1,30 @@
 """The MCP tools, which the command line runs too."""
 
+import base64
 import json
 import os
+import re
+import secrets
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
+from html import unescape
 from pathlib import Path
 
 import httpx
 from mcp.server.mcpserver import Context, Image
+from mcp_types import CallToolResult, ImageContent, TextContent
 
-from .app import BASE, DOWNLOADS, LE, LP, RUN, _tool
+from .app import BASE, DOWNLOADS, LE, LP, RUN, VIEWER, _tool
 from .client import _client, _get, _number
 from .courses import (
-    SEASON_NAMES, _calendar_lines, _description, _enrolled, _filename, _flatten, _my_events,
+    SEASON_NAMES, _calendar_lines, _copy, _description, _enrolled, _filename, _flatten, _my_events,
     _resolve, _saved_note, _stored_marks, _term, _term_units, _toc_index, _topic_fetch, _urn_kind,
 )
+from .pdfmath import WORD_BOX, _poppler
 from .files import _file_text, _link_note, _linked_file, _safe, _saved_text
 from .download import _background, _code, _course, _download, _status, _summary
 from .search import _formula_answer, _search_answer
@@ -183,7 +190,12 @@ def get_pdf_pages(
             f"{PAGE_LIMIT} at a time."
         )
     ou = _resolve(org_unit_id)
-    copy = _course(ou, ctx)
+    path, title = _pdf_file(ou, _course(ou, ctx), topic_id, linked)
+    return _pdf_images(path, title, first_page, last_page)
+
+
+def _pdf_file(ou: int, copy: dict, topic_id: int, linked: str) -> tuple[Path, str]:
+    """The saved PDF a topic or linked path names, and its title."""
     if linked:
         path = _linked_file(copy, linked)
         title = path.name
@@ -191,7 +203,240 @@ def get_pdf_pages(
         path, title = _topic_pdf(ou, copy, topic_id)
     if path.suffix.lower() != ".pdf":
         raise RuntimeError(f"'{title}' is {path.name}, not a PDF. get_file has its text.")
-    return _pdf_images(path, title, first_page, last_page)
+    return path, title
+
+
+def _viewed_pdf(org_unit_id: int | str, topic_id: int, linked: str, page: int) -> tuple[int, Path, str, int]:
+    """The course's org unit id, and the PDF the viewer shows, its title and
+    its page count, from the saved copy only: the viewer cannot wait for a
+    course to download."""
+    ou = _resolve(org_unit_id)
+    copy = _copy(ou)
+    if copy is None:
+        raise RuntimeError(f"Course {ou} has no offline copy yet: run download_course({ou}) first.")
+    path, title = _pdf_file(ou, copy, topic_id, linked)
+    count = re.search(r"^Pages:\s+(\d+)", _poppler("pdfinfo", path), re.M)
+    if not count:
+        raise RuntimeError(f"pdfinfo, from poppler-utils, could not read '{title}' ({path.name}).")
+    pages = int(count.group(1))
+    if not 1 <= page <= pages:
+        raise RuntimeError(f"'{title}' has pages 1 to {pages}, not {page}.")
+    return ou, path, title, pages
+
+
+@_tool(meta={"ui": {"resourceUri": VIEWER}})
+def show_pdf(org_unit_id: int | str, topic_id: int = 0, page: int = 1, linked: str = "") -> CallToolResult:
+    """Open a PDF at a page for the user to read beside the chat.
+
+    Use it when you explain something on a page of the course's material, so
+    the user can follow along: in Claude Desktop and claude.ai the PDF opens in
+    a viewer next to the conversation, where the user turns pages. Call it
+    again with another page to move them there. It shows the page to the user
+    only, not to you: get_pdf_pages shows it to you. For a file the course's
+    pages link to, pass its linked path instead of topic_id.
+    """
+    ou, _, title, pages = _viewed_pdf(org_unit_id, topic_id, linked, page)
+    view_id = secrets.token_hex(3)
+    _view(view_id, ou, topic_id, linked, page, pages, title)
+    said = (f"The user now sees page {page} of {pages} of '{title}' beside the chat, if their client "
+            "shows MCP Apps (Claude Desktop and claude.ai do; Claude Code does not). When they turn "
+            f'pages or select text there, viewed_page(view_id="{view_id}") says where they are.')
+    # org_unit_id for the viewer's page turns, so a course number is not looked up
+    # again; opened, in ms, for the viewers in a chat to tell which is newest
+    # (viewer.html): the result stays in the chat, so it holds when a view reloads.
+    return CallToolResult(content=[TextContent(type="text", text=said)],
+                          structured_content={"org_unit_id": ou, "view_id": view_id, "opened": time.time_ns() // 1_000_000})
+
+
+# What each viewer shows, for viewed_page: the page the user last turned to
+# in it and what they selected there, by the view id show_pdf made, which the
+# model has from show_pdf's result in its own chat; nothing tells the server
+# which chat a call is from. The view's own context updates
+# (ui/update-model-context) did not reach Claude in testing (Claude Desktop,
+# 2026-12-06), so the server keeps it, in a file: Claude Desktop sends the
+# viewer's calls to one dtumcp process and the model's to another.
+# shortcut: two processes writing at once can lose one change; the next page
+# turn writes it again. Lock the file if that ever shows.
+VIEWING = DOWNLOADS / "_viewing.json"
+VIEWS_KEPT = 20  # the most recently changed viewers; older ones are forgotten
+
+
+def _viewing() -> dict:
+    try:
+        return json.loads(VIEWING.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_viewing(v: dict) -> None:
+    DOWNLOADS.mkdir(parents=True, exist_ok=True)
+    part = VIEWING.with_name(f"{VIEWING.name}.{os.getpid()}")  # whole or not at all for the other process
+    part.write_text(json.dumps(v), encoding="utf-8")
+    part.replace(VIEWING)
+
+
+def _view(view_id: str, ou: int, topic_id: int, linked: str, page: int, pages: int, title: str,
+          selected: str = "", figure: str = "", box: list | None = None) -> None:
+    """Record what viewer view_id shows, as the most recently changed: the
+    text selected, or the figure picked (its file) or the part of the page
+    marked (box, fractions of the page)."""
+    views = _viewing()
+    views.pop(view_id, None)
+    views[view_id] = dict(ou=ou, topic_id=topic_id, linked=linked, page=page, pages=pages, title=str(title),
+                          selected=selected, figure=figure, box=box, at=f"{datetime.now():%H:%M}")
+    _save_viewing(dict(list(views.items())[-VIEWS_KEPT:]))
+
+
+def _figure(path: Path, page: int, file: str) -> list | None:
+    """A PDF's figure on a page, as stored when its course downloaded
+    ([page, name, caption, file, box]), by its file; None without a box."""
+    return next((f for f in (_stored_marks(path) or {}).get("figures", ())
+                 if f[0] == page and f[3] == file and len(f) >= 5), None)
+
+
+PART = 1000  # pixels, at most, along the longer side of a part of a page viewed_page shows
+
+
+def _page_part(path: Path, page: int, box: list) -> bytes:
+    """A part of a PDF's page as a JPEG: box, [left, top, right, bottom] as
+    fractions of the page, rendered for its longer side to be at most PART
+    pixels: less on a page narrower than it is tall, and on a small part,
+    which the render's 4000 pixels cap."""
+    from PIL import Image as Picture
+
+    left, top, right, bottom = box
+    size = min(4000, round(PART / max(right - left, bottom - top, 0.05)))  # the whole page's longer side
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["pdftoppm", "-scale-to", str(size), "-f", str(page), "-l", str(page), "-singlefile",
+                        str(path), f"{tmp}/page"], check=True, capture_output=True, timeout=60)
+        image = Picture.open(f"{tmp}/page.ppm").convert("RGB")
+        w, h = image.size
+        image.crop((round(left * w), round(top * h), round(right * w), round(bottom * h))).save(f"{tmp}/part.jpg", quality=85)
+        return Path(tmp, "part.jpg").read_bytes()
+
+
+@_tool
+def viewed_page(view_id: str = "") -> CallToolResult:
+    """What the user has open in show_pdf's viewer: the page, and any text they selected, figure they picked or part they marked.
+
+    Call it when the user asks about "this page", "this" or "here" while a
+    PDF is open beside the chat. It gives the PDF, the page they last turned
+    to and the words they selected on it; get_file or get_pdf_pages reads it.
+    A figure they clicked, or a part of the page they marked, comes back as
+    an image of it.
+    Pass the view_id of the latest show_pdf in this chat: without it, you get
+    whichever viewer changed last, which can be another chat's.
+    """
+    views = _viewing()
+    said = lambda text: CallToolResult(content=[TextContent(type="text", text=text)])
+    if view_id and view_id not in views:
+        return said(f"No viewer {view_id!r}: it is older than the last {VIEWS_KEPT} viewers used. "
+                    "Call show_pdf to open the PDF again.")
+    if not views:
+        return said("No viewer has shown a page: the user has no PDF open beside the chat.")
+    v = views[view_id or list(views)[-1]]
+    where = f"linked={v['linked']!r}" if v["linked"] else f"topic_id {v['topic_id']}"
+    text = (f"The user has page {v['page']} of {v['pages']} of '{v['title']}' (org_unit_id {v['ou']}, {where}) "
+            f"open in the viewer, since {v['at']}.")
+    if v["selected"]:
+        text += f' They selected on it: "{v["selected"]}"'
+    box, picture = v.get("box"), []
+    if v.get("figure") or box:
+        try:
+            path = _viewed_pdf(v["ou"], v["topic_id"], v["linked"], v["page"])[1]
+            if v.get("figure") and (figure := _figure(path, v["page"], v["figure"])):
+                _, name, caption, file, box = figure[:5]
+                text += f" They picked the {name.lower()} [{name}: {file}] on it" + (f', captioned "{caption}"' if caption else "")
+            elif v.get("figure"):
+                box = None
+            else:
+                text += " They marked a part of it"
+            if box:
+                picture = [ImageContent(type="image", data=base64.b64encode(_page_part(path, v["page"], box)).decode(),
+                                        mime_type="image/jpeg")]
+                text += ", shown below."
+        except Exception:  # the file gone since, or pdftoppm failing: the words alone
+            picture = []
+        if box and not picture:
+            text += ", which could not be cut out of the page; get_pdf_pages shows the page."
+    if not view_id:
+        text += " This is the viewer the user changed last, which may be in another chat."
+    return CallToolResult(content=[TextContent(type="text", text=text), *picture])
+
+
+# shortcut: a page over ~150k characters may not reach the viewer, per Claude's
+# docs; these steps keep under it. Drop the small ones if pages come out blurred.
+VIEW_STEPS = ((1400, 80), (1100, 70), (900, 55), (700, 50))
+VIEW_CHARS = 140_000  # the page's words and its image as base64
+
+
+def _page_words(path: Path, page: int) -> list:
+    """A page's words for the viewer's text layer: [left, top, right, bottom,
+    word], as fractions of the page, the way the page image is drawn."""
+    bbox = _poppler("pdftotext", "-enc", "UTF-8", "-bbox", "-f", page, "-l", page, path, "-")
+    size = re.search(r'<page width="([\d.]+)" height="([\d.]+)"', bbox)
+    if not size:
+        return []
+    w, h = map(float, size.groups())
+    # A turned page's words come turned, but its size as it was before.
+    turn = re.search(rf"^Page\s+{page} rot:\s+(\d+)", _poppler("pdfinfo", "-f", page, "-l", page, path), re.M)
+    if turn and int(turn.group(1)) % 180:
+        w, h = h, w
+    return [[round(float(l) / w, 4), round(float(t) / h, 4), round(float(r) / w, 4), round(float(b) / h, 4), unescape(word)]
+            for l, t, r, b, word in WORD_BOX.findall(bbox)]
+
+
+@_tool(meta={"ui": {"resourceUri": VIEWER, "visibility": ["app"]}})
+def view_pdf_page(
+    org_unit_id: int | str, topic_id: int = 0, page: int = 1, linked: str = "", view_id: str = "",
+) -> CallToolResult:
+    """One page of a PDF as a JPEG with its words, for show_pdf's viewer; the
+    model never calls it. view_id: the viewer the user turned to it in, so
+    viewed_page says so; none when a viewer opens at its page."""
+    ou, path, title, pages = _viewed_pdf(org_unit_id, topic_id, linked, page)
+    if view_id:
+        _view(view_id, ou, topic_id, linked, page, pages, title)
+    words = _page_words(path, page)
+    if len(json.dumps(words)) > VIEW_CHARS // 2:  # a page dense with words keeps its image sharp
+        words = []
+    # the page's figures the course's download found, to be picked by a click; not
+    # one about the page's size, as a scan can be taken for, which every click would hit
+    figures = [[*f[4], f[1], f[2][:300], f[3]] for f in (_stored_marks(path) or {}).get("figures", ())
+               if f[0] == page and len(f) >= 5 and (f[4][2] - f[4][0]) * (f[4][3] - f[4][1]) < 0.9]
+    room = (VIEW_CHARS - len(json.dumps(words)) - len(json.dumps(figures))) * 3 // 4
+    with tempfile.TemporaryDirectory() as tmp:
+        for size, quality in VIEW_STEPS:
+            try:
+                subprocess.run(
+                    ["pdftoppm", "-jpeg", "-jpegopt", f"quality={quality}", "-scale-to", str(size),
+                     "-f", str(page), "-l", str(page), "-singlefile", str(path), f"{tmp}/page"],
+                    check=True, capture_output=True, timeout=60,
+                )
+            except FileNotFoundError:
+                raise RuntimeError("Showing PDF pages needs pdftoppm, from poppler-utils.")
+            except subprocess.CalledProcessError as e:
+                raise RuntimeError(f"pdftoppm could not read {path.name}: {e.stderr.decode().strip()}")
+            data = Path(tmp, "page.jpg").read_bytes()
+            if len(data) <= room:
+                break
+    return CallToolResult(
+        content=[ImageContent(type="image", data=base64.b64encode(data).decode(), mime_type="image/jpeg")],
+        structured_content={"page": page, "pages": pages, "title": str(title), "words": words, "figures": figures},
+    )
+
+
+@_tool(meta={"ui": {"resourceUri": VIEWER, "visibility": ["app"]}})
+def view_pdf_select(view_id: str, page: int, text: str = "", figure: str = "", box: list[float] | None = None) -> str:
+    """What the user selected on viewer view_id's page, for viewed_page: text,
+    a figure by its file, or a part of the page they marked, box [left, top,
+    right, bottom] as fractions of it. The model never calls it."""
+    v = _viewing().get(view_id)
+    if box is not None and not (len(box) == 4 and 0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1):
+        box = None
+    if v and v["page"] == page:
+        _view(view_id, v["ou"], v["topic_id"], v["linked"], page, v["pages"], v["title"], " ".join(text.split())[:4000],
+              figure[:100], [round(x, 4) for x in box] if box else None)
+    return ""
 
 
 def _topic_pdf(ou: int, copy: dict, topic_id: int) -> tuple[Path, str]:

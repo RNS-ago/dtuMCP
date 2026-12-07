@@ -752,7 +752,9 @@ def test_figure_pages(tmp_path, monkeypatch):
     from dtumcp import textocr  # a caption the text layer has none of is read off the image
     monkeypatch.setattr(textocr, "read_box", lambda image, box: "Fig. 2 drawn" if seen[-1] == image.size and len(seen) == 2 else "")
     found, layouts, placed = mod._figure_pages(pdf, 2, words, lambda: steps.append(1))
-    assert found == [[1, "Figure", "Fig. 1", "p1-1.jpg"], [2, "Figure", "Fig. 2 drawn", "p2-1.jpg"]], found
+    # each with its box as fractions of the page, for show_pdf's viewer
+    box = [[round(v / s, 4) for v, s in zip((20, 20, 90, 150), size * 2)] for size in seen]
+    assert found == [[1, "Figure", "Fig. 1", "p1-1.jpg", box[0]], [2, "Figure", "Fig. 2 drawn", "p2-1.jpg", box[1]]], found
     assert placed[1] == [((20 * 72 / 150, 20 * 72 / 150, 90 * 72 / 150, 150 * 72 / 150), "[Figure: p1-1.jpg]")], placed
     assert sorted(p.name for p in folder.iterdir()) == ["p1-1.jpg", "p2-1.jpg"]
     assert set(layouts) == {1, 2} and len(seen) == 2 and len(steps) == 2

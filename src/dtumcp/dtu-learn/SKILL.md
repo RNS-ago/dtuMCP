@@ -45,6 +45,16 @@ directly — it will just show you a login page.
    hundreds, and older ones hold slides from several years. Use
    `course_contents` to see how the course is laid out, or when a search comes
    back with nothing.
+5. **Show the user the page you explain.** When you explain something from a
+   page of a PDF, call `show_pdf` with its topic id (or `linked` path) and
+   page. Claude Desktop and claude.ai open it in a viewer beside the chat,
+   where the user turns pages. Call it again to move the user to another page.
+   It shows the page to the user only: `get_pdf_pages` shows it to you.
+   When the user asks about "this page" or "this" with the viewer open,
+   `viewed_page`, with the `view_id` the latest `show_pdf` gave, gives the page
+   they turned to and the words they selected, or an image of the figure they
+   clicked or the part of the page they marked.
+   Not in Claude Code, which draws no viewer: name the page there instead.
 
 ## Public course websites
 

@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<!-- show_pdf's viewer, an MCP App (io.modelcontextprotocol/ui, 2026-01-26).
+It speaks the protocol by hand: the host's default CSP runs only inline
+scripts, so the SDK could not be loaded from a CDN. Pages come from the
+app-only tool view_pdf_page as JPEGs, which the CSP's img-src data: allows. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF viewer</title>
+<style>
+:root {
+	color-scheme: light dark;
+	--bg: var(--color-background-primary, light-dark(#fff, #1f1f1e));
+	--bar: var(--color-background-secondary, light-dark(#f5f4ef, #2b2a27));
+	--text: var(--color-text-primary, light-dark(#1f1e1d, #f5f4ef));
+	--muted: var(--color-text-secondary, light-dark(#5e5d59, #b7b5a9));
+	--line: var(--color-border-primary, light-dark(#d9d7cf, #45443f));
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+	background: var(--bg); color: var(--text);
+	font: 14px/1.4 var(--font-sans, system-ui, sans-serif);
+	display: flex; flex-direction: column;
+}
+/* In the side panel or full screen the host fixes the height: the bar stays
+   and the page scrolls under it. Inline, the view is as tall as its page. */
+html.fixed, html.fixed body { height: 100%; }
+html.fixed main { flex: 1; overflow: auto; }
+header {
+	display: flex; align-items: center; gap: 6px;
+	padding: 6px 8px; background: var(--bar); border-bottom: 1px solid var(--line);
+}
+#title { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+#count { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+button {
+	min-block-size: 28px; min-inline-size: 28px; padding: 2px 8px;
+	font: inherit; color: var(--text); background: var(--bg);
+	border: 1px solid var(--line); border-radius: 6px; cursor: pointer;
+}
+button:disabled { opacity: .4; cursor: default; }
+button[hidden] { display: none; }
+main { padding: 8px; }
+/* The page keeps its own white: PDFs are drawn for paper. */
+#sheet { position: relative; border: 1px solid var(--line); }
+#sheet[hidden] { display: none; }
+img { display: block; inline-size: 100%; block-size: auto; background: #fff; user-select: none; }
+#sheet.loading { opacity: .5; }
+/* The page's words, invisible over its image, so they can be selected: each
+   as tall as its box (cqh: the layer's height) and stretched to its width. */
+#words { position: absolute; inset: 0; container-type: size; }
+#words span {
+	position: absolute; color: transparent; white-space: pre; line-height: 1;
+	font-family: sans-serif; transform-origin: 0 0; cursor: text;
+}
+#words span::selection { background: rgb(0 110 255 / .3); }
+/* The page's figures, outlined under the pointer and when picked, and a part
+   of the page being marked; clicks go through to the words. */
+#marks { position: absolute; inset: 0; pointer-events: none; }
+#marks div { position: absolute; border: 2px solid rgb(0 110 255 / .8); border-radius: 2px; background: rgb(0 110 255 / .08); }
+#marks .hover { border-style: dashed; border-color: rgb(0 110 255 / .5); background: none; }
+/* What is picked can be moved, and resized by its handles, as a screenshot's selection. */
+#marks .picked { pointer-events: auto; cursor: move; }
+#marks .h { width: 10px; height: 10px; margin: -6px; border-radius: 2px; background: #fff; cursor: nwse-resize; }
+#marks .n, #marks .s { left: 50%; cursor: ns-resize; }
+#marks .e, #marks .w { top: 50%; cursor: ew-resize; }
+#marks .nw, #marks .n, #marks .ne { top: 0; }
+#marks .sw, #marks .s, #marks .se { top: 100%; }
+#marks .nw, #marks .w, #marks .sw { left: 0; }
+#marks .ne, #marks .e, #marks .se { left: 100%; }
+#marks .ne, #marks .sw { cursor: nesw-resize; }
+#sheet.on-figure, #sheet.on-figure #words span { cursor: pointer; }
+#sheet.marking, #sheet.marking #words span { cursor: crosshair; }
+#status { color: var(--muted); padding: 12px 4px; }
+#status:empty { display: none; }
+#old { margin: 0; padding: 6px 8px; color: var(--muted); background: var(--bar); border-bottom: 1px solid var(--line); }
+#old[hidden] { display: none; }
+</style>
+</head>
+<body>
+<header>
+	<span id="title">Opening…</span>
+	<button id="prev" type="button" aria-label="Previous page" disabled>‹</button>
+	<span id="count"></span>
+	<button id="next" type="button" aria-label="Next page" disabled>›</button>
+	<button id="ask" type="button" disabled title="Select text, click a figure, or Ctrl+Shift+drag to mark a part of the page, then ask">Ask about page</button>
+	<button id="side" type="button" hidden>Beside chat</button>
+</header>
+<p id="old" role="status" hidden>A newer viewer is open in this chat. This one stays at its page; turn pages in the newest.</p>
+<main>
+	<p id="status" role="status"></p>
+	<div id="sheet" hidden><img id="page" alt="" draggable="false"><div id="words"></div><div id="marks"></div></div>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let nextId = 0, args = null, viewId = "", opened = 0, superseded = false, page = 1, pages = 0, title = "", context = {};
+const pending = new Map();
+
+function send(message) { window.parent.postMessage({ jsonrpc: "2.0", ...message }, "*"); }
+function request(method, params) {
+	return new Promise((resolve, reject) => {
+		const id = ++nextId;
+		pending.set(id, { resolve, reject });
+		send({ id, method, params });
+	});
+}
+
+window.addEventListener("message", event => {
+	if (event.source !== window.parent) return;
+	const m = event.data;
+	if (!m || m.jsonrpc !== "2.0") return;
+	if (!m.method) { // a reply to one of our requests
+		const p = pending.get(m.id);
+		if (!p) return;
+		pending.delete(m.id);
+		m.error ? p.reject(new Error(m.error.message || "The host refused.")) : p.resolve(m.result);
+	} else if (m.method === "ui/notifications/tool-input") {
+		open(m.params?.arguments || {});
+	} else if (m.method === "ui/notifications/tool-result") {
+		if (m.params?.isError) say(text(m.params) || "show_pdf failed.");
+		else if (args && m.params?.structuredContent) {
+			// show_pdf's own: the course's id, and this viewer's, which page turns
+			// and selections carry so viewed_page tells this chat's viewer from others.
+			const { org_unit_id, view_id, opened: at } = m.params.structuredContent;
+			if (org_unit_id) args.org_unit_id = org_unit_id;
+			viewId = view_id || "";
+			if (viewId && Number.isFinite(at)) { opened = at; announce(); }
+		}
+	} else if (m.method === "ui/notifications/host-context-changed") {
+		apply(m.params || {});
+	} else if (m.id !== undefined) { // ping, ui/resource-teardown: nothing to keep, so answer at once
+		send({ id: m.id, result: {} });
+	}
+});
+
+function text(result) { return (result?.content || []).filter(b => b.type === "text").map(b => b.text).join("\n"); }
+function say(message) { $("status").textContent = message; }
+
+// The host's theme, its CSS variables and how the view is shown.
+function apply(change) {
+	context = { ...context, ...change };
+	if (context.theme) document.documentElement.style.colorScheme = context.theme;
+	for (const [name, value] of Object.entries(change.styles?.variables || {}))
+		if (value) document.documentElement.style.setProperty(name, value);
+	const d = context.containerDimensions || {};
+	document.documentElement.classList.toggle("fixed", context.displayMode === "fullscreen" || "height" in d);
+	$("side").hidden = superseded || context.displayMode === "fullscreen" || !(context.availableDisplayModes || []).includes("fullscreen");
+}
+
+// Which buttons work: none in a viewer a newer one in the chat superseded.
+function controls() {
+	$("ask").disabled = superseded || !pages;
+	$("prev").disabled = superseded || page <= 1;
+	$("next").disabled = superseded || !pages || page >= pages;
+}
+
+// Only the newest viewer in the chat stays live, as Claude's docs show: each
+// time Claude calls show_pdf a new viewer opens, and the older ones stay in
+// the conversation, where turning their pages would tell viewed_page about a
+// viewer Claude no longer asks about. Views from one connector in one chat
+// share an origin, so a BroadcastChannel reaches them all; each says when
+// show_pdf opened it (opened, from the server, kept in the chat), and one that
+// hears of a newer one stands down. A view without that stays live.
+const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("dtu-learn-pdf-viewer") : null;
+const newer = new Set();
+function announce() {
+	channel?.postMessage({ type: "hello", viewId, opened });
+}
+if (channel) channel.onmessage = ({ data: m }) => {
+	if (!opened || !m?.viewId || m.viewId === viewId || !Number.isFinite(m.opened)) return;
+	if (m.type === "hello") channel.postMessage({ type: "here", viewId, opened });
+	if (m.opened > opened || (m.opened === opened && m.viewId > viewId)) newer.add(m.viewId);
+	if (newer.size && !superseded) {
+		superseded = true;
+		clearTimeout(told);
+		$("old").hidden = false;
+		controls();
+		apply({});
+	}
+};
+
+function open(input) {
+	args = input;
+	show(Number(input.page) || 1);
+}
+
+// turned: the user moved to page n, which Claude has not heard of yet. Not on
+// opening, which show_pdf's own result told Claude, and which a view reloaded
+// later in the conversation repeats with its old page.
+async function show(n, turned = false) {
+	if (!args || (turned && superseded)) return;
+	page = n;
+	$("sheet").classList.add("loading");
+	$("prev").disabled = $("next").disabled = $("ask").disabled = true;
+	try {
+		const result = await request("tools/call", { name: "view_pdf_page", arguments: { ...args, page: n, view_id: turned ? viewId : "" } });
+		if (n !== page) return; // a later click won
+		const image = (result.content || []).find(b => b.type === "image");
+		if (result.isError || !image) throw new Error(text(result) || "The page did not come.");
+		const found = result.structuredContent || {};
+		({ pages, title } = found);
+		$("page").src = `data:${image.mimeType};base64,${image.data}`;
+		$("page").alt = `Page ${n} of ${title}`;
+		await $("page").decode().catch(() => {});
+		lay(found.words || []);
+		figures = found.figures || [];
+		picked = hovered = null;
+		mark();
+		label();
+		$("sheet").hidden = false;
+		$("title").textContent = $("title").title = title;
+		$("count").textContent = `${n} / ${pages}`;
+		say("");
+	} catch (e) {
+		if (n === page) say(e.message);
+	} finally {
+		if (n === page) {
+			$("sheet").classList.remove("loading");
+			controls();
+		}
+	}
+}
+
+// The words over the image. A span's font size is its box's height; its
+// width at that size, measured once at 100px, gives the stretch that makes it
+// as wide as its box, which holds at any size since the page keeps its shape.
+const ruler = document.createElement("canvas").getContext("2d");
+ruler.font = "100px sans-serif";
+function lay(words) {
+	const shape = $("page").naturalWidth / $("page").naturalHeight;
+	$("words").replaceChildren(...words.map(([left, top, right, bottom, word]) => {
+		const span = document.createElement("span"), high = bottom - top;
+		span.textContent = word + " "; // a space between words when copied
+		span.style.left = `${left * 100}%`;
+		span.style.top = `${top * 100}%`;
+		span.style.fontSize = `${high * 100}cqh`;
+		const wide = ruler.measureText(word).width;
+		if (wide > 0 && high > 0) span.style.transform = `scaleX(${((right - left) * shape * 100) / (high * wide)})`;
+		return span;
+	}));
+}
+
+// Without soft hyphens and zero-width characters, which Claude can refuse in a message.
+const clean = s => s.replace(/[\u00AD\u200B-\u200D\u2060\uFEFF]/g, "").replace(/\s+/g, " ").trim();
+// The words selected on the page, or "" for none.
+function selection() {
+	const s = getSelection();
+	return s.rangeCount && $("words").contains(s.getRangeAt(0).commonAncestorContainer) ? clean(s.toString()) : "";
+}
+
+// What the user picked instead of text: a figure the course's download found
+// ({box, name, caption, figure: its file, f: its entry}) by a click, or a part
+// of the page ({box}, fractions of the page) marked by Ctrl+Shift and a drag.
+let selected = "", told = null, figures = [], picked = null, hovered = null, drawing = null, editing = null, edited = false;
+function label() {
+	$("ask").textContent = picked?.figure ? `Ask about ${picked.name.toLowerCase()}` : picked ? "Ask about marked part"
+		: selected ? "Ask about selection" : "Ask about page";
+}
+// The server keeps what is selected or picked, for viewed_page.
+function tell() {
+	clearTimeout(told);
+	if (!viewId || superseded) return Promise.resolve();
+	const what = { view_id: viewId, page, text: picked ? "" : selected, figure: picked?.figure || "", box: picked && !picked.figure ? picked.box : null };
+	return request("tools/call", { name: "view_pdf_select", arguments: what }).catch(() => {});
+}
+document.addEventListener("selectionchange", () => {
+	selected = selection();
+	if (selected && picked) { picked = null; mark(); }
+	label();
+	clearTimeout(told);
+	told = setTimeout(tell, 600); // once the selection settles
+});
+
+// Where on the page a pointer is, as fractions of it.
+function at(e) {
+	const r = $("page").getBoundingClientRect();
+	return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height].map(v => Math.min(1, Math.max(0, v)));
+}
+// The smallest figure under a point: on a scan, a figure can lie in a table the size of the page.
+function figureAt([x, y]) {
+	const area = f => (f[2] - f[0]) * (f[3] - f[1]);
+	return figures.filter(f => f[0] <= x && x <= f[2] && f[1] <= y && y <= f[3]).sort((a, b) => area(a) - area(b))[0] || null;
+}
+function outline([left, top, right, bottom], kind = "") {
+	const d = document.createElement("div");
+	d.className = kind;
+	Object.assign(d.style, { left: `${left * 100}%`, top: `${top * 100}%`, width: `${(right - left) * 100}%`, height: `${(bottom - top) * 100}%` });
+	return d;
+}
+// The picked box, with a handle on each corner and side to resize it by.
+function handles(box) {
+	const d = outline(box, "picked");
+	for (const edge of ["nw", "n", "ne", "e", "se", "s", "sw", "w"]) {
+		const h = document.createElement("div");
+		h.className = `h ${edge}`;
+		h.dataset.edge = edge;
+		d.append(h);
+	}
+	return d;
+}
+function mark(box = picked?.box) {
+	$("marks").replaceChildren(...[!editing && hovered && hovered !== picked?.f && outline(hovered, "hover"), box && handles(box)].filter(Boolean));
+	$("sheet").classList.toggle("on-figure", !!hovered && !editing);
+}
+// Ctrl+Shift shows a crosshair. Mouse events carry the keys too, so it shows
+// as the pointer moves even when the keys were pressed outside the viewer,
+// whose key events reach it only while it has the focus.
+const marking = e => $("sheet").classList.toggle("marking", e.shiftKey && (e.ctrlKey || e.metaKey));
+document.addEventListener("keydown", marking);
+document.addEventListener("keyup", marking);
+document.addEventListener("keydown", e => {
+	if (e.key === "Escape" && picked && !superseded) { picked = editing = null; mark(); label(); tell(); }
+});
+// Dragging the picked box moves it, and dragging a handle moves that side or
+// corner; either makes it a marked part, as it is no longer the figure's box.
+$("marks").addEventListener("mousedown", e => {
+	if (superseded || e.button !== 0 || !picked || (e.shiftKey && (e.ctrlKey || e.metaKey))) return;
+	e.preventDefault(); // no text selection
+	e.stopPropagation();
+	getSelection().removeAllRanges();
+	editing = { edge: e.target.dataset.edge || "", from: at(e), start: picked.box };
+});
+$("sheet").addEventListener("mousedown", e => {
+	if (superseded || e.button !== 0 || !e.shiftKey || !(e.ctrlKey || e.metaKey)) return;
+	e.preventDefault(); // a mark, not a text selection
+	getSelection().removeAllRanges();
+	drawing = { from: at(e) };
+});
+document.addEventListener("mousemove", e => {
+	marking(e);
+	if (editing) {
+		const [x, y] = at(e), dx = x - editing.from[0], dy = y - editing.from[1], edge = editing.edge;
+		let [left, top, right, bottom] = editing.start;
+		if (!edge) { // moved whole, within the page
+			const mx = Math.min(Math.max(dx, -left), 1 - right), my = Math.min(Math.max(dy, -top), 1 - bottom);
+			[left, top, right, bottom] = [left + mx, top + my, right + mx, bottom + my];
+		} else {
+			const clamp = v => Math.min(1, Math.max(0, v));
+			if (edge.includes("w")) left = clamp(left + dx);
+			if (edge.includes("e")) right = clamp(right + dx);
+			if (edge.includes("n")) top = clamp(top + dy);
+			if (edge.includes("s")) bottom = clamp(bottom + dy);
+		}
+		editing.box = [Math.min(left, right), Math.min(top, bottom), Math.max(left, right), Math.max(top, bottom)];
+		mark(editing.box);
+		return;
+	}
+	if (drawing) {
+		const [x0, y0] = drawing.from, [x1, y1] = at(e);
+		drawing.box = [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
+		$("marks").replaceChildren(outline(drawing.box));
+		return;
+	}
+	const over = !e.buttons && !superseded && $("sheet").contains(e.target) ? figureAt(at(e)) : null;
+	if (over !== hovered) { hovered = over; mark(); }
+});
+document.addEventListener("mouseup", () => {
+	if (editing) {
+		const box = editing.box;
+		editing = null;
+		edited = true; // not a click on the page as well
+		setTimeout(() => edited = false);
+		if (box && box[2] - box[0] > 0.01 && box[3] - box[1] > 0.01) { picked = { box: box.map(v => +v.toFixed(4)) }; label(); tell(); }
+		mark();
+		return;
+	}
+	if (!drawing) return;
+	const box = drawing.box;
+	drawing = null;
+	// A box too small to hold anything is a slip, not a mark.
+	if (box && box[2] - box[0] > 0.01 && box[3] - box[1] > 0.01) picked = { box: box.map(v => +v.toFixed(4)) };
+	mark(); label(); tell();
+});
+$("sheet").addEventListener("click", e => {
+	if (superseded || edited || e.shiftKey || e.ctrlKey || e.metaKey || selection() || $("marks").contains(e.target)) return;
+	const f = figureAt(at(e));
+	// a click off any figure lets go of what was picked
+	picked = f ? { box: f.slice(0, 4), name: f[4], caption: clean(f[5] || ""), figure: f[6], f } : null;
+	mark(); label(); tell();
+});
+
+// A message for the user's next turn: Claude asks them to allow it, or puts
+// it in their message box to send. It names the file, so Claude can read it.
+$("ask").onclick = async () => {
+	if (superseded) return;
+	const file = args.linked ? `linked="${args.linked}"` : `topic_id ${args.topic_id}`;
+	const where = `page ${page} of '${title}' (dtu-learn: org_unit_id ${args.org_unit_id}, ${file})`;
+	const shows = `viewed_page(view_id="${viewId}") shows it.`;
+	const text = picked?.figure
+		? `Explain the ${picked.name.toLowerCase()} I picked on ${where}${picked.caption ? `, captioned "${picked.caption.slice(0, 300)}"` : ""}. ${shows}`
+		: picked ? `Explain the part of ${where} I marked. ${shows}`
+		: selected ? `Explain this passage from ${where}:\n\n"${selected.slice(0, 6000)}"`
+		: `Explain ${where}.`;
+	await tell(); // what was picked reaches the server before Claude asks for it
+	try {
+		const result = await request("ui/message", { role: "user", content: [{ type: "text", text }] });
+		if (result?.isError) say("Claude did not take the message.");
+	} catch {
+		say("Claude did not answer; the message may still be in your message box.");
+	}
+};
+
+$("prev").onclick = () => page > 1 && show(page - 1, true);
+$("next").onclick = () => page < pages && show(page + 1, true);
+document.addEventListener("keydown", e => {
+	if (e.key === "ArrowLeft" && !$("prev").disabled) show(page - 1, true);
+	if (e.key === "ArrowRight" && !$("next").disabled) show(page + 1, true);
+});
+$("side").onclick = async () => { // a click, which Claude needs before it moves a view
+	if (superseded) return;
+	try { apply({ displayMode: (await request("ui/request-display-mode", { mode: "fullscreen" })).mode }); } catch {}
+};
+
+request("ui/initialize", {
+	appInfo: { name: "dtu-learn PDF viewer", version: "1.0.0" },
+	appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
+	protocolVersion: "2026-01-26",
+}).then(result => {
+	apply(result?.hostContext || {});
+	send({ method: "ui/notifications/initialized", params: {} });
+	// Inline, the host sizes the frame to what the view reports: the body's
+	// size, since the document's is never less than the frame's.
+	new ResizeObserver(() => {
+		const box = document.body.getBoundingClientRect();
+		send({ method: "ui/notifications/size-changed", params: { width: Math.ceil(box.width), height: Math.ceil(box.height) } });
+	}).observe(document.body);
+}, e => say(`The host did not start the viewer: ${e.message}`));
+</script>
+</body>
+</html>

@@ -7,8 +7,10 @@ from functools import wraps
 from pathlib import Path
 
 import httpx
+from mcp.server.apps import APP_MIME_TYPE, Apps
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.resources import TextResource
 
 from .skills import URI, Skills
 from .tasks import Tasks
@@ -49,7 +51,16 @@ its saved copy current, search before reading, and read PDFs, workbooks and
 figures. If your client cannot load skills from a server, call the guide
 tool instead, which returns the same text."""
 
-mcp = MCPServer("dtu-learn", instructions=INSTRUCTIONS, extensions=[Tasks(), Skills()])
+# show_pdf's page viewer, an MCP App: the client draws it beside the chat, and
+# the fullscreen preference asks Claude to open it in its side panel at once.
+VIEWER = "ui://dtu-learn/pdf.html"
+apps = Apps()
+apps.add_resource(TextResource(
+    uri=VIEWER, name="PDF viewer", mime_type=APP_MIME_TYPE,
+    text=Path(__file__).with_name("viewer.html").read_text(encoding="utf-8"),
+    meta={"ui": {"preferredDisplayMode": "fullscreen"}},
+))
+mcp = MCPServer("dtu-learn", instructions=INSTRUCTIONS, extensions=[Tasks(), Skills(), apps])
 
 
 def _status_error(e: httpx.HTTPStatusError) -> str:
@@ -62,11 +73,15 @@ def _status_error(e: httpx.HTTPStatusError) -> str:
     return f"{said}."
 
 
-def _tool(fn):
-    """Register fn as an MCP tool and return it as it is, for the command line.
+def _tool(fn=None, *, meta: dict | None = None):
+    """Register fn as an MCP tool, with meta as its _meta, and return it as it
+    is, for the command line.
     MCP hands the model a ToolError's message but only "Error executing tool"
     for any other exception, and this server's RuntimeErrors (session expired,
     no pdftoppm, unknown course) are what the model must read to act."""
+    if fn is None:
+        return lambda fn: _tool(fn, meta=meta)
+
     @wraps(fn)
     def run(*args, **kwargs):
         try:
@@ -77,6 +92,6 @@ def _tool(fn):
             raise ToolError(f"Could not reach DTU Learn or Brightspace: {e}") from e
         except httpx.HTTPStatusError as e:
             raise ToolError(_status_error(e)) from e
-    mcp.tool()(run)
+    mcp.tool(meta=meta)(run)
     return fn
 logging.getLogger("httpx").setLevel(logging.WARNING)  # one INFO line per request

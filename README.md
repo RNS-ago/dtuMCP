@@ -283,6 +283,8 @@ What an agent can call. Each also runs from the [command line](#command-line).
 | `unit_info(org_unit_id, unit_id)` | One unit's own text, plus its contents |
 | `get_file(org_unit_id, topic_id, first_page=1, last_page=0, linked="", first_row=1, find="")` | A topic's content, whatever kind it is; for a PDF, from `first_page` to `last_page`. An Excel workbook reads with its sheets as pages, a row a line, each formula after its result; `first_row` goes on within a long sheet, and `find` gives only the rows with its words. `linked` reads a file the course's pages link to instead |
 | `get_pdf_pages(org_unit_id, topic_id, first_page, last_page=0, linked="")` | Pages of a PDF topic, or a linked PDF, as images, for figures and notation |
+| `show_pdf(org_unit_id, topic_id=0, page=1, linked="")` | Opens a PDF at a page in a viewer beside the chat, for the user: an MCP App, which Claude Desktop and claude.ai draw, and the user turns its pages. The viewer reads pages through `view_pdf_page`, which only it can call |
+| `viewed_page(view_id="")` | The page the user last turned to in the viewer `show_pdf` named by `view_id`, and the words they selected on it, or an image of the figure they clicked or the part they marked; without an id, the viewer changed last |
 | `list_assignments(org_unit_id)` | Assignment folders and due dates |
 | `list_announcements(org_unit_id)` | Course announcements |
 | `get_announcement_attachment(org_unit_id, news_id, file_id, first_page=1, last_page=0, first_row=1, find="")` | A file attached to an announcement, read like `get_file` |
@@ -345,6 +347,8 @@ What an agent can call. Each also runs from the [command line](#command-line).
   order, and the OCR'd ticks and labels inside a figure are left out of
   the text. `search_courses` finds a figure by its caption alone, as an
   item of kind `figure` that gives its page and the path of its picture.
+  The course's record keeps each figure's box too, for `show_pdf`'s viewer;
+  figures saved before that have none until their course is read again.
 
   These are worked out once per PDF while a course downloads (a few seconds
   for a long deck) and kept in its `_course-<id>.json`; a copy saved before
@@ -408,6 +412,34 @@ What an agent can call. Each also runs from the [command line](#command-line).
   side, the most a model takes in before scaling down. A page costs about 2k
   tokens against roughly 100 as text, so it takes at most 10 per call: read the
   text first, then ask for the pages that matter.
+- **`show_pdf`** opens [MCP Apps](https://modelcontextprotocol.io/specification/draft/extensions/apps)'
+  viewer (`ui://dtu-learn/pdf.html`), asking Claude to put it in its side
+  panel. It reads pages from the saved copy only, as JPEGs of up to 1400
+  pixels, smaller where a page would pass about 140k characters, past which
+  Claude may not hand it to the viewer. Claude does not call tools inside a
+  view from a local server, so it moves the user to another page by calling
+  `show_pdf` again, which replaces the view in the side panel. The page's
+  words (`pdftotext -bbox`) lie invisible over its image, so they can be
+  selected and copied, and **Ask about selection** (or **page**) sends Claude
+  a message naming the passage and the file, which Claude asks the user to
+  allow or puts in their message box. A click picks one of the page's
+  marked figures, and Ctrl+Shift with a drag marks any part of the page;
+  what is picked can be moved and resized by its handles, and Esc lets go;
+  **Ask about figure** (or **marked part**) then sends a message that
+  points Claude to `viewed_page`, which gives that part of the page as an
+  image, as Claude Desktop's chat cannot open the figure's file. The view's own context updates did
+  not reach Claude in testing, so the server keeps the page the user turned
+  to and their selection for `viewed_page`, in `_viewing.json` beside the
+  courses: Claude Desktop sends the viewer's calls and the model's to two
+  different `dtumcp` processes. Each viewer has an id that `show_pdf` gives
+  the model, as no call says which chat it is from, so chats with a viewer
+  each are kept apart; the last 20 viewers are kept. Every `show_pdf` call
+  opens a new viewer and the older ones stay in the chat, so the viewers in a
+  chat tell each other, over a `BroadcastChannel`, when `show_pdf` opened
+  them, and all but the newest stop turning pages, as Claude's docs
+  describe. A scan's pages have
+  no words to select. LearnHarness gets none of these tools: its own view
+  shows PDFs.
 - **`calendar`** covers every course of the newest term unless given one, in
   local time. D2L returns at most 100 events, so a long window is reported as
   capped.

@@ -263,9 +263,11 @@ def _plugin_dest(plugins: str = "") -> Path:
 
 def _tools_json() -> str:
     """The tools' names, descriptions and argument schemas as MCP clients see
-    them, so the LearnHarness plugin offers the same tools."""
+    them, so the LearnHarness plugin offers the same tools. Not show_pdf's,
+    whose viewer is an MCP App: the plugin's view shows PDFs itself."""
     return json.dumps([{"name": t.name, "description": t.description, "parameters": t.input_schema}
-                       for t in anyio.run(mcp.list_tools)], indent=1)
+                       for t in anyio.run(mcp.list_tools)
+                       if "ui" not in (t.meta or {}) and t.name != "viewed_page"], indent=1)
 
 
 def install_learnharness(plugins: str = "", force: bool = False) -> str:
